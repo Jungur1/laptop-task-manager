@@ -425,6 +425,23 @@ textarea:focus-visible,
 .glass-btn.cli-cta:hover:not(:disabled) {
   box-shadow: 0 10px 24px rgba(5, 150, 105, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
+.glass-btn.resume-cta {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.16), rgba(37, 99, 235, 0.18));
+  border-color: rgba(37, 99, 235, 0.34);
+  color: var(--accent-blue);
+  font-weight: 700;
+}
+.glass-btn.resume-cta:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.24), rgba(37, 99, 235, 0.26));
+}
+.glass-btn.resume-cta.conflict-warn {
+  background: var(--accent-amber-soft);
+  border-color: rgba(180, 83, 9, 0.42);
+  color: var(--accent-amber);
+}
+.glass-btn.resume-cta.conflict-warn:hover:not(:disabled) {
+  filter: brightness(0.97);
+}
 .glass-btn.subtle {
   background: var(--glass-bg-soft);
   color: var(--text-secondary);

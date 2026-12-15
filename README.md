@@ -1,4 +1,4 @@
-# 노트북 작업 관리 (Laptop Task Manager) v2.4.0
+# 노트북 작업 관리 (Laptop Task Manager) v2.5.0
 
 **Apple Liquid Glass Edition · 하이브리드(GUI + CLI) 노트북 작업 현황판**
 
@@ -29,7 +29,7 @@
 
 ## 설치 및 실행 방법 (노트북)
 
-1. `laptop-task-manager-v2.4.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
+1. `laptop-task-manager-v2.5.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
    - 작업 표시줄에 고정한 뒤 경로가 바뀌지 않도록 영구 폴더에 두는 것을 권장합니다.
 2. 폴더 안의 **`LaptopTaskManager.exe`**를 더블클릭해 실행합니다.
    - 순수 네이티브 Win32 + Windows 11 기본 내장 Edge WebView2(`webview.dll` + `WebView2Loader.dll` 내장)를 직접 사용하므로 Python, `.NET Framework`, `pythonnet` 등 별도 런타임 설치가 전혀 필요 없습니다.
@@ -83,6 +83,27 @@
   - 실행 중인 CLI가 있는 상태에서 앱 창을 닫으려 하면 확인 대화상자로 한 번 물어본 뒤, 종료를 선택하면 모든 백그라운드 CLI 자식 프로세스 트리(`taskkill /T /F`)와 임시 파일을 즉시 종료·정리합니다.
   - 아울러 Windows Job Object(`KILL_ON_JOB_CLOSE`)를 함께 적용해 앱이 예기치 않게 종료되더라도 잔여 CLI 프로세스가 남지 않습니다.
   - 앱을 열거나 새로고침하는 것만으로 CLI가 자동 실행되지 않으며, 상시 백그라운드 실행·자동 시작 등록은 여전히 없습니다.
+
+---
+
+## CLI 세션 이어받기 사용법 (v2.5.0 신규)
+
+백그라운드로 실행했거나 완료·중지된 CLI 작업(`agy` · `claude-code` · `codex`)의 대화 세션을 데스크탑 현황판과 같은 방식으로 새 대화형 터미널에서 그대로 이어받을 수 있습니다.
+
+- **이어받기 버튼 위치**:
+  - **요청함 현황판(요청 상세)**: CLI를 실행한 요청 또는 CLI 지원 대상의 진행·완료·확인필요·실패 요청을 선택하면 컨트롤 영역에 **`세션 이어받기`** 버튼이 표시됩니다.
+  - **작업 이력 탭**: 완료된 CLI 작업 이력을 선택하면 상세 상단에 **`세션 이어받기`** 버튼이 표시됩니다(완료 시 자동 저장된 세션 ID 사용).
+- **자동 세션 ID 매칭 및 실행 명령**:
+  - **Antigravity CLI (`agy`)**: `~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl`에서 해당 요청의 세션 ID를 자동 매칭해 `agy --resume <ID>`로 엽니다(미탐지 시 `agy conversations list`와 안내 문구 표시).
+  - **Claude Code CLI (`claude-code`)**: `~/.claude/projects/<작업폴더>/<uuid>.jsonl`에서 매칭해 `claude --resume <ID>`로 엽니다(미탐지 시 `claude --resume` 세션 선택 화면 표시).
+  - **Codex CLI (`codex`)**: `~/.codex/sessions`에서 매칭해 `codex resume <ID>`로 엽니다(미탐지 시 `codex resume --last`).
+  - Windows Terminal(`wt.exe`)이 설치되어 있으면 새 창·새 탭으로, 없으면 PowerShell 새 콘솔 창으로 열립니다.
+- **동시 실행 충돌 방지 (데스크탑 현황판 방식 적용)**:
+  - 백그라운드 CLI가 **아직 실행 중**인 요청에는 `⚠ 실행 중 · 동시 이어받기 충돌 주의` 배지와 버튼 경고가 표시됩니다.
+  - 실행 중인 상태에서 **`세션 이어받기`**를 누르면 즉시 터미널을 열지 않고 충돌 주의 확인 창을 띄웁니다.
+  - 확인 창에서 **`중지 후 이어받기 (권장)`**를 누르면 백그라운드 CLI를 먼저 안전하게 중지한 뒤 새 터미널에서 세션을 이어받습니다. **`그래도 이어받기`**를 선택하면 터미널 상단에 충돌 주의 경고 문구를 띄운 채 세션을 엽니다.
+- **앱 종료 정책 유지**:
+  - 백그라운드 CLI 작업은 앱 창을 닫을 때 확인 후 모두 즉시 종료되며(Windows Job Object 포함), 앱 종료 후 몰래 계속 도는 구조는 허용하지 않습니다.
 
 ---
 

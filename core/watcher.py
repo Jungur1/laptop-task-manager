@@ -66,10 +66,12 @@ class CompletionWatcher:
         cfg: Dict,
         on_log: Optional[Callable[[str], None]] = None,
         history_path: Path | None = None,
+        session_id_resolver: Optional[Callable[[Path], str]] = None,
     ) -> None:
         self.cfg = cfg
         self.on_log = on_log or (lambda _msg: None)
         self.history_path = history_path
+        self._session_id_resolver = session_id_resolver
         self._tracked: Dict[Path, TrackedTask] = {}
 
     def update_config(self, cfg: Dict) -> None:
@@ -453,6 +455,13 @@ class CompletionWatcher:
         except OSError:
             pass
 
+        resolved_sid = ""
+        if self._session_id_resolver is not None:
+            try:
+                resolved_sid = self._session_id_resolver(task.req_path) or ""
+            except Exception:
+                resolved_sid = ""
+
         entry = HistoryEntry(
             run_id=end_dt.strftime("%Y%m%d-%H%M%S"),
             request_name=task.req_name,
@@ -469,6 +478,7 @@ class CompletionWatcher:
             result_summary=result_summary,
             alert_file=alert_file_str,
             work_log_file=work_log_str,
+            session_id=resolved_sid,
         )
         append_history(entry, path=self.history_path)
         self.on_log(

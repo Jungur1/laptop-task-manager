@@ -30,6 +30,7 @@ class HistoryEntry:
     result_summary: str = ""
     alert_file: str = ""
     work_log_file: str = ""
+    session_id: str = ""
 
 
 def load_history(path: Path | None = None) -> List[HistoryEntry]:

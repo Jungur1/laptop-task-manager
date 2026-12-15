@@ -146,15 +146,16 @@ class DashboardAPI:
             "logs": [],
             "shouldRefresh": False,
         }
-        self.watcher = CompletionWatcher(
-            cfg=self.cfg,
-            on_log=self._append_log,
-            history_path=history_path,
-        )
         self.cli_manager = cli_manager or CliProcessManager(
             on_log=self._append_log,
             on_change=self._on_cli_state_change,
             on_output=self._on_cli_output,
+        )
+        self.watcher = CompletionWatcher(
+            cfg=self.cfg,
+            on_log=self._append_log,
+            history_path=history_path,
+            session_id_resolver=self.cli_manager.get_session_id,
         )
 
     def _init_update_info_from_cfg(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -252,6 +253,12 @@ class DashboardAPI:
             return list(loaded)
 
     def _serialize_request(self, req: InboxRequest, include_body: bool = True) -> Dict[str, Any]:
+        cli_target = resolve_cli_target(req.to_agent)
+        cli_run = self.cli_manager.get_run_info(req.path)
+        can_resume_cli = bool(
+            (cli_run and cli_run.get("canResume"))
+            or (cli_target.supported and req.status in {"처리중", "완료", "확인필요", "실패", "보류"})
+        )
         return {
             "path": str(req.path),
             "name": req.name,
@@ -274,8 +281,9 @@ class DashboardAPI:
             "isDesktopQueue": req.is_desktop_queue,
             "recommendedTool": req.recommended_tool,
             "isTracking": self.watcher.is_tracking(req.path),
-            "cliTarget": resolve_cli_target(req.to_agent).to_dict(),
-            "cliRun": self.cli_manager.get_run_info(req.path),
+            "cliTarget": cli_target.to_dict(),
+            "cliRun": cli_run,
+            "canResumeCli": can_resume_cli,
         }
 
     def _build_queue_cards(
@@ -784,6 +792,77 @@ class DashboardAPI:
             return {"ok": False, "message": "중지할 요청을 먼저 선택하세요."}
         res = self.cli_manager.stop(req_path)
         self._refresh_single_request_in_memory(req_path)
+        res["state"] = self._build_state_payload(include_body=False)
+        return res
+
+    def resume_cli_session(
+        self,
+        req_path: str,
+        force_while_running: bool = False,
+        stop_running_first: bool = False,
+        cli_id_override: str = "",
+        work_dir_override: str = "",
+        session_id_override: str = "",
+        req_name_override: str = "",
+    ) -> Dict[str, Any]:
+        """백그라운드로 실행했거나 실행 중인 CLI 세션을 새 터미널에서 이어받는다."""
+        with self._lock:
+            req = self._req_by_path.get(req_path) if req_path else None
+        if req is None and req_path and Path(req_path).is_file():
+            req = load_single_request(Path(req_path), self.cfg, force_reload=False)
+
+        req_name = (req_name_override or "").strip() or (req.name if req else (Path(req_path).name if req_path else ""))
+        cli_run = self.cli_manager.get_run_info(req_path) if req_path else None
+
+        cli_id = (cli_id_override or "").strip()
+        if not cli_id and cli_run:
+            cli_id = str(cli_run.get("cliId") or "")
+        if not cli_id and req:
+            target = resolve_cli_target(req.to_agent)
+            if target.supported:
+                cli_id = target.cli_id
+            elif req.owner:
+                owner_target = resolve_cli_target(req.owner)
+                if owner_target.supported:
+                    cli_id = owner_target.cli_id
+
+        if not cli_id:
+            return {
+                "ok": False,
+                "errorCode": "UNSUPPORTED_TARGET",
+                "message": "이 항목은 CLI 세션 이어받기를 지원하지 않습니다 (지원: agy · claude-code · codex).",
+            }
+
+        wd_str = (
+            (work_dir_override or "").strip()
+            or (str(cli_run.get("workDir") or "").strip() if cli_run else "")
+            or (req.work_folder if req else "")
+            or str(self.cfg.get("workDir") or "")
+            or str(self.cfg.get("vault") or "")
+        )
+        work_dir = Path(wd_str) if wd_str else Path.home()
+
+        started_dt: Optional[datetime] = None
+        if req and req.started_at:
+            for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+                try:
+                    started_dt = datetime.strptime(req.started_at.strip(), fmt)
+                    break
+                except ValueError:
+                    continue
+
+        res = self.cli_manager.resume(
+            req_path or req_name,
+            req_name=req_name,
+            cli_id=cli_id,
+            work_dir=work_dir,
+            session_id=(session_id_override or "").strip() or None,
+            started_dt=started_dt,
+            force_while_running=bool(force_while_running),
+            stop_running_first=bool(stop_running_first),
+        )
+        if res.get("stoppedBeforeResume") and req_path:
+            self._refresh_single_request_in_memory(req_path)
         res["state"] = self._build_state_payload(include_body=False)
         return res
 

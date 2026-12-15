@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import base64
 import ctypes
+import json
 import os
 import re
 import shutil
@@ -34,6 +36,13 @@ SW_HIDE = 0
 
 MAX_CLI_OUTPUT_LINES = 400
 _ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_UUID_SEARCH_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})")
+
+AGY_BRAIN_DIR = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
+CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
+RESUME_SUPPORTED_CLIS = {"agy", "claude-code", "codex"}
 
 
 def _strip_ansi(text: str) -> str:
@@ -492,6 +501,446 @@ def _normalize_req_key(req_path: Path | str) -> str:
     return os.path.normcase(os.path.abspath(str(req_path)))
 
 
+def _ps_quote(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def _parse_iso_local(text: str) -> Optional[datetime]:
+    if not text:
+        return None
+    s = text.strip()
+    try:
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone().replace(tzinfo=None)
+        return dt
+    except ValueError:
+        return None
+
+
+def _encode_claude_project_dir(work_dir: Path) -> str:
+    return re.sub(r"[:\\/]", "-", str(work_dir))
+
+
+def find_agy_session_id(
+    req_name: str,
+    started_dt: Optional[datetime] = None,
+    prompt_file_hint: str = "",
+    brain_dir: Optional[Path] = None,
+) -> Optional[str]:
+    """~/.gemini/antigravity-cli/brain/<uuid>/.system_generated/logs/transcript.jsonl에서 세션 ID를 찾는다."""
+    root = brain_dir if brain_dir is not None else AGY_BRAIN_DIR
+    if not root.exists():
+        return None
+
+    try:
+        dirs = list(root.iterdir())
+    except OSError:
+        return None
+
+    best_id: Optional[str] = None
+    best_score = -1.0
+    hint_norm = (prompt_file_hint or "").strip().lower()
+    hint_dir_name = Path(prompt_file_hint).parent.name.lower() if prompt_file_hint else ""
+
+    for conv_dir in dirs:
+        if not conv_dir.is_dir():
+            continue
+        uuid_str = conv_dir.name
+        if not _UUID_RE.match(uuid_str):
+            continue
+        transcript = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+        if not transcript.is_file():
+            continue
+
+        try:
+            with open(transcript, "rb") as f:
+                head = f.read(32_768).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+
+        if not head:
+            continue
+
+        created_dt: Optional[datetime] = None
+        first_line = head.splitlines()[0]
+        try:
+            obj = json.loads(first_line)
+            created_dt = _parse_iso_local(str(obj.get("created_at", "")))
+        except ValueError:
+            pass
+
+        head_low = head.lower()
+        # 1순위: 임시 프롬프트 폴더/경로 정확 일치 (ltm_cli_XXXX)
+        if hint_dir_name and hint_dir_name in head_low:
+            return uuid_str
+        if hint_norm and hint_norm in head_low:
+            return uuid_str
+
+        diff_sec: Optional[float] = None
+        if created_dt and started_dt:
+            diff_sec = abs((created_dt - started_dt).total_seconds())
+
+        score = -1.0
+        if req_name and req_name in head:
+            if diff_sec is None:
+                # 과거 실행 이어받기: 가장 최근 수정된 세션 우선
+                try:
+                    score = 150.0 + (transcript.stat().st_mtime / 1e12)
+                except OSError:
+                    score = 150.0
+            elif diff_sec <= 300:
+                score = 200.0 - (diff_sec / 2.0)
+        elif "ltm_cli_" in head_low and diff_sec is not None and diff_sec <= 45:
+            score = 100.0 - diff_sec
+
+        if score > best_score:
+            best_score = score
+            best_id = uuid_str
+
+    return best_id
+
+
+def _find_claude_session_id_in(
+    req_name: str,
+    work_dir: Path,
+    started_dt: Optional[datetime] = None,
+    projects_dir: Optional[Path] = None,
+) -> Optional[str]:
+    root = projects_dir if projects_dir is not None else CLAUDE_PROJECTS_DIR
+    proj_dir = root / _encode_claude_project_dir(work_dir)
+    if not proj_dir.is_dir():
+        return None
+
+    try:
+        files = list(proj_dir.glob("*.jsonl"))
+    except OSError:
+        return None
+
+    best_id: Optional[str] = None
+    best_score = -1.0
+
+    for jf in files:
+        uuid_str = jf.stem
+        if not _UUID_RE.match(uuid_str):
+            continue
+        try:
+            with open(jf, "rb") as f:
+                head_text = f.read(49_152).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+
+        start_dt: Optional[datetime] = None
+        for line in head_text.splitlines()[:12]:
+            m_ts = re.search(r'"timestamp"\s*:\s*"([^"]+)"', line)
+            if m_ts:
+                dt = _parse_iso_local(m_ts.group(1))
+                if dt and (start_dt is None or dt < start_dt):
+                    start_dt = dt
+
+        diff_sec: Optional[float] = None
+        if start_dt and started_dt:
+            diff_sec = abs((start_dt - started_dt).total_seconds())
+
+        score = -1.0
+        if req_name and req_name in head_text:
+            if diff_sec is None:
+                try:
+                    score = 150.0 + (jf.stat().st_mtime / 1e12)
+                except OSError:
+                    score = 150.0
+            elif diff_sec <= 300:
+                score = 200.0 - (diff_sec / 2.0)
+        elif "ltm_cli_" in head_text.lower() and diff_sec is not None and diff_sec <= 45:
+            score = 100.0 - diff_sec
+
+        if score > best_score:
+            best_score = score
+            best_id = uuid_str
+
+    return best_id
+
+
+def find_claude_session_id(
+    req_name: str,
+    work_dir: Optional[Path] = None,
+    started_dt: Optional[datetime] = None,
+    projects_dir: Optional[Path] = None,
+) -> Tuple[Optional[str], Optional[Path]]:
+    """~/.claude/projects/<encoded-workdir>/<uuid>.jsonl에서 세션 ID와 매칭 작업 폴더를 찾는다."""
+    root = projects_dir if projects_dir is not None else CLAUDE_PROJECTS_DIR
+    if not root.exists():
+        return None, work_dir
+
+    candidates: List[Path] = []
+    for d in (work_dir, Path.home() / "Desktop", Path.home()):
+        if d and d not in candidates:
+            candidates.append(d)
+    for cand in candidates:
+        found = _find_claude_session_id_in(req_name, cand, started_dt=started_dt, projects_dir=root)
+        if found:
+            return found, cand
+    return None, work_dir
+
+
+def find_codex_session_id(
+    req_name: str,
+    started_dt: Optional[datetime] = None,
+    sessions_dir: Optional[Path] = None,
+) -> Optional[str]:
+    """~/.codex/sessions 아래 JSONL 파일에서 해당 요청의 Codex 세션 ID를 찾는다."""
+    root = sessions_dir if sessions_dir is not None else CODEX_SESSIONS_DIR
+    if not root.exists():
+        return None
+
+    try:
+        files = sorted(root.rglob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)[:80]
+    except OSError:
+        return None
+
+    best_id: Optional[str] = None
+    best_score = -1.0
+
+    for jf in files:
+        try:
+            with open(jf, "rb") as f:
+                head_text = f.read(32_768).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        if not head_text:
+            continue
+
+        sid: Optional[str] = None
+        created_dt: Optional[datetime] = None
+        first_line = head_text.splitlines()[0]
+        try:
+            obj = json.loads(first_line)
+            payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else obj
+            raw_id = payload.get("id") or obj.get("id") or obj.get("session_id")
+            if raw_id:
+                sid = str(raw_id).strip()
+            raw_ts = payload.get("timestamp") or obj.get("timestamp") or obj.get("created_at")
+            if raw_ts:
+                created_dt = _parse_iso_local(str(raw_ts))
+        except ValueError:
+            pass
+        if not sid:
+            m_uuid = _UUID_SEARCH_RE.search(jf.name)
+            if m_uuid:
+                sid = m_uuid.group(1)
+        if not sid:
+            continue
+
+        diff_sec: Optional[float] = None
+        if created_dt and started_dt:
+            diff_sec = abs((created_dt - started_dt).total_seconds())
+
+        score = -1.0
+        if req_name and req_name in head_text:
+            if diff_sec is None:
+                try:
+                    score = 150.0 + (jf.stat().st_mtime / 1e12)
+                except OSError:
+                    score = 150.0
+            elif diff_sec <= 300:
+                score = 200.0 - (diff_sec / 2.0)
+        elif "ltm_cli_" in head_text.lower() and diff_sec is not None and diff_sec <= 45:
+            score = 100.0 - diff_sec
+
+        if score > best_score:
+            best_score = score
+            best_id = sid
+
+    return best_id
+
+
+def resolve_cli_session_id(
+    cli_id: str,
+    req_name: str,
+    work_dir: Optional[Path] = None,
+    started_dt: Optional[datetime] = None,
+    prompt_file_hint: str = "",
+    *,
+    agy_brain_dir: Optional[Path] = None,
+    claude_projects_dir: Optional[Path] = None,
+    codex_sessions_dir: Optional[Path] = None,
+) -> Tuple[Optional[str], Optional[Path]]:
+    """CLI 종류별 로컬 세션 저장소에서 대화 세션 ID를 탐색한다."""
+    if cli_id == "agy":
+        return (
+            find_agy_session_id(
+                req_name,
+                started_dt=started_dt,
+                prompt_file_hint=prompt_file_hint,
+                brain_dir=agy_brain_dir,
+            ),
+            work_dir,
+        )
+    if cli_id == "claude-code":
+        return find_claude_session_id(
+            req_name,
+            work_dir=work_dir,
+            started_dt=started_dt,
+            projects_dir=claude_projects_dir,
+        )
+    if cli_id == "codex":
+        return (
+            find_codex_session_id(
+                req_name,
+                started_dt=started_dt,
+                sessions_dir=codex_sessions_dir,
+            ),
+            work_dir,
+        )
+    return None, work_dir
+
+
+def build_resume_command(
+    cli_id: str,
+    cli_label: str,
+    req_name: str,
+    work_dir: Path,
+    session_id: Optional[str] = None,
+    *,
+    is_running: bool = False,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+) -> Tuple[str, str, Path]:
+    """(표시용 명령 문자열, PowerShell 실행 스크립트, 작업 폴더)를 반환한다."""
+    resolved_wd = work_dir if (work_dir and work_dir.is_dir()) else Path.home()
+    exe = find_cli_executable(cli_id, which_fn=which_fn)
+    if not exe:
+        return "", "", resolved_wd
+
+    q_exe = _ps_quote(exe)
+    header_title = f"[{cli_label}] {req_name}"
+    ps_lines = [
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8",
+        "[Console]::InputEncoding = [Text.Encoding]::UTF8",
+        f"Write-Host {_ps_quote('=== 세션 이어받기: ' + header_title + ' ===')} -ForegroundColor Cyan",
+    ]
+    if is_running:
+        ps_lines.append(
+            f"Write-Host {_ps_quote('⚠ 주의: 이 작업은 아직 백그라운드에서 실행 중입니다. 동시 입력 시 작업이 꼬일 수 있습니다.')} -ForegroundColor Yellow"
+        )
+
+    if cli_id == "agy":
+        if session_id:
+            display_cmd = f"agy --resume {session_id}"
+            ps_lines.append(f"Write-Host {_ps_quote('실행: ' + display_cmd)} -ForegroundColor DarkGray")
+            ps_lines.append(f"& {q_exe} --resume {_ps_quote(session_id)}")
+        else:
+            display_cmd = "agy conversations list (세션 ID 선택 안내)"
+            ps_lines.append(
+                f"Write-Host {_ps_quote('이 작업의 세션 ID를 자동으로 찾지 못해 저장된 대화 목록을 표시합니다.')} -ForegroundColor Yellow"
+            )
+            ps_lines.append(f"& {q_exe} conversations list")
+            ps_lines.append(
+                f"Write-Host {_ps_quote('위 목록에서 ID를 확인한 뒤: agy --resume <ID>  (가장 최근 세션은 agy --continue)')} -ForegroundColor Green"
+            )
+    elif cli_id == "claude-code":
+        if session_id:
+            display_cmd = f"claude --resume {session_id}"
+            ps_lines.append(f"Write-Host {_ps_quote('실행: ' + display_cmd)} -ForegroundColor DarkGray")
+            ps_lines.append(f"& {q_exe} --resume {_ps_quote(session_id)}")
+        else:
+            display_cmd = "claude --resume"
+            ps_lines.append(
+                f"Write-Host {_ps_quote('세션 ID를 자동으로 찾지 못해 Claude Code 세션 선택 화면을 엽니다.')} -ForegroundColor Yellow"
+            )
+            ps_lines.append(f"& {q_exe} --resume")
+    elif cli_id == "codex":
+        if session_id:
+            display_cmd = f"codex resume {session_id}"
+            ps_lines.append(f"Write-Host {_ps_quote('실행: ' + display_cmd)} -ForegroundColor DarkGray")
+            ps_lines.append(f"& {q_exe} resume {_ps_quote(session_id)}")
+        else:
+            display_cmd = "codex resume --last"
+            ps_lines.append(
+                f"Write-Host {_ps_quote('세션 ID를 자동으로 찾지 못해 가장 최근 Codex 세션을 이어받습니다.')} -ForegroundColor Yellow"
+            )
+            ps_lines.append(f"& {q_exe} resume --last")
+    else:
+        display_cmd = ""
+
+    return display_cmd, "\n".join(ps_lines), resolved_wd
+
+
+def launch_resume_terminal(
+    cli_id: str,
+    cli_label: str,
+    req_name: str,
+    work_dir: Path,
+    session_id: Optional[str] = None,
+    *,
+    is_running: bool = False,
+    which_fn: Callable[[str], Optional[str]] = shutil.which,
+    spawn_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    """사용자가 '세션 이어받기'를 눌렀을 때만 눈에 보이는 새 터미널 창을 열어 세션을 이어받는다."""
+    display_cmd, ps_script, resolved_wd = build_resume_command(
+        cli_id=cli_id,
+        cli_label=cli_label,
+        req_name=req_name,
+        work_dir=work_dir,
+        session_id=session_id,
+        is_running=is_running,
+        which_fn=which_fn,
+    )
+    if not display_cmd:
+        if cli_id in RESUME_SUPPORTED_CLIS:
+            return False, get_cli_missing_guidance(cli_id)
+        return False, "이 항목은 CLI 세션 이어받기를 지원하지 않습니다."
+
+    # wt.exe는 인자 안의 세미콜론(;)을 자체 명령 구분자로 해석하므로 Base64(-EncodedCommand)로 전달한다.
+    tab_title = f"세션 이어받기 - {cli_label}".replace(";", " ")
+    encoded_cmd = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    wt_exe = which_fn("wt.exe")
+    ps_exe = which_fn("powershell.exe") or which_fn("powershell") or "powershell.exe"
+    launcher = spawn_fn or subprocess.Popen
+
+    try:
+        if wt_exe:
+            launcher(
+                [
+                    wt_exe,
+                    "-w",
+                    "new",
+                    "new-tab",
+                    "--title",
+                    tab_title,
+                    "-d",
+                    str(resolved_wd),
+                    ps_exe,
+                    "-NoLogo",
+                    "-NoExit",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    encoded_cmd,
+                ],
+                cwd=str(resolved_wd),
+            )
+        else:
+            launcher(
+                [
+                    ps_exe,
+                    "-NoLogo",
+                    "-NoExit",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    encoded_cmd,
+                ],
+                cwd=str(resolved_wd),
+                creationflags=CREATE_NEW_CONSOLE if sys.platform == "win32" else 0,
+            )
+        return True, display_cmd
+    except OSError as exc:
+        return False, f"이어받기 터미널을 열지 못했습니다: {exc}"
+
+
 def _terminate_process_tree(pid: int, proc: Optional[subprocess.Popen[Any]] = None) -> None:
     """자식 프로세스까지 포함해 프로세스 트리를 확실하게 종료한다."""
     if sys.platform == "win32" and pid > 0:
@@ -529,6 +978,7 @@ class CliRunRecord:
     work_dir: str
     pid: int
     started_at: str
+    started_dt: datetime = field(default_factory=datetime.now)
     state: str = "running"  # running | exited | stopped
     finished_at: str = ""
     exit_code: Optional[int] = None
@@ -536,6 +986,8 @@ class CliRunRecord:
     last_line: str = ""
     output_count: int = 0
     output_lines: List[str] = field(default_factory=list)
+    session_id: Optional[str] = None
+    prompt_file_hint: str = ""
     temp_dir: Optional[Path] = None
     prompt_file: Optional[Path] = None
     runner_file: Optional[Path] = None
@@ -557,11 +1009,13 @@ class CliRunRecord:
             "errorMessage": self.error_message,
             "lastLine": self.last_line,
             "outputCount": self.output_count,
+            "sessionId": self.session_id or "",
+            "canResume": self.cli_id in RESUME_SUPPORTED_CLIS,
         }
 
 
 class CliProcessManager:
-    """요청별 백그라운드 CLI 자식 프로세스의 실행·실시간 출력 수집·중복 방지·중지·앱 종료 일괄 정리를 관리한다."""
+    """요청별 백그라운드 CLI 자식 프로세스의 실행·실시간 출력 수집·세션 이어받기·중복 방지·중지·앱 종료 일괄 정리를 관리한다."""
 
     def __init__(
         self,
@@ -570,6 +1024,10 @@ class CliProcessManager:
         on_output: Optional[Callable[[CliRunRecord], None]] = None,
         which_fn: Callable[[str], Optional[str]] = shutil.which,
         spawn_fn: Optional[Callable[..., Any]] = None,
+        resume_spawn_fn: Optional[Callable[..., Any]] = None,
+        agy_brain_dir: Optional[Path] = None,
+        claude_projects_dir: Optional[Path] = None,
+        codex_sessions_dir: Optional[Path] = None,
     ) -> None:
         self._lock = threading.RLock()
         self._runs: Dict[str, CliRunRecord] = {}
@@ -578,6 +1036,10 @@ class CliProcessManager:
         self._on_output = on_output or (lambda _rec: None)
         self._which_fn = which_fn
         self._spawn_fn = spawn_fn or subprocess.Popen
+        self._resume_spawn_fn = resume_spawn_fn or subprocess.Popen
+        self._agy_brain_dir = agy_brain_dir
+        self._claude_projects_dir = claude_projects_dir
+        self._codex_sessions_dir = codex_sessions_dir
         self._job_guard = _ProcessJobGuard()
         self._last_output_notify: float = 0.0
 
@@ -741,6 +1203,7 @@ class CliProcessManager:
         if pid > 0:
             self._job_guard.assign(pid)
 
+        now_dt = datetime.now()
         rec = CliRunRecord(
             req_key=key,
             req_path=str(req.path),
@@ -750,8 +1213,10 @@ class CliProcessManager:
             cli_exe=cli_exe,
             work_dir=str(work_dir),
             pid=pid,
-            started_at=datetime.now().strftime("%H:%M:%S"),
+            started_at=now_dt.strftime("%H:%M:%S"),
+            started_dt=now_dt,
             state="running",
+            prompt_file_hint=str(prompt_file),
             temp_dir=temp_dir,
             prompt_file=prompt_file,
             runner_file=runner_file,
@@ -850,10 +1315,181 @@ class CliProcessManager:
                 f"{get_cli_login_hint(rec.cli_id)}"
             )
 
+        self._resolve_record_session(rec)
+
         try:
             self._on_change(rec)
         except Exception:
             pass
+
+    def _resolve_record_session(self, rec: CliRunRecord) -> Optional[str]:
+        """실행 레코드에 대응하는 CLI 로컬 세션 ID를 탐색해 캐시한다."""
+        with self._lock:
+            if rec.session_id:
+                return rec.session_id
+            cli_id = rec.cli_id
+            req_name = rec.req_name
+            work_dir = Path(rec.work_dir) if rec.work_dir else None
+            started_dt = rec.started_dt
+            hint = rec.prompt_file_hint
+
+        sid, matched_wd = resolve_cli_session_id(
+            cli_id=cli_id,
+            req_name=req_name,
+            work_dir=work_dir,
+            started_dt=started_dt,
+            prompt_file_hint=hint,
+            agy_brain_dir=self._agy_brain_dir,
+            claude_projects_dir=self._claude_projects_dir,
+            codex_sessions_dir=self._codex_sessions_dir,
+        )
+        if sid:
+            with self._lock:
+                rec.session_id = sid
+                if matched_wd:
+                    rec.work_dir = str(matched_wd)
+        return sid
+
+    def get_session_id(self, req_path: Path | str) -> str:
+        """요청 경로에 매칭된 세션 ID를 반환한다(미탐지 시 1회 재탐색)."""
+        key = _normalize_req_key(req_path)
+        with self._lock:
+            rec = self._runs.get(key)
+        if not rec:
+            return ""
+        return self._resolve_record_session(rec) or ""
+
+    def resume(
+        self,
+        req_path: Path | str,
+        *,
+        req_name: str,
+        cli_id: str,
+        work_dir: Path,
+        session_id: Optional[str] = None,
+        started_dt: Optional[datetime] = None,
+        force_while_running: bool = False,
+        stop_running_first: bool = False,
+    ) -> Dict[str, Any]:
+        """백그라운드 CLI 세션을 새 대화형 터미널에서 이어받는다(실행 중 충돌 방지 포함)."""
+        target = resolve_cli_target(cli_id)
+        if not target.supported:
+            return {
+                "ok": False,
+                "errorCode": "UNSUPPORTED_TARGET",
+                "message": "이 요청은 CLI 세션 이어받기를 지원하지 않습니다 (지원: agy · claude-code · codex).",
+            }
+
+        key = _normalize_req_key(req_path) if str(req_path or "").strip() else ""
+        with self._lock:
+            existing = self._runs.get(key) if key else None
+            is_running = bool(existing and existing.state == "running")
+            rec_sid = existing.session_id if existing else None
+            rec_wd = Path(existing.work_dir) if (existing and existing.work_dir) else None
+            rec_started = existing.started_dt if existing else None
+            rec_hint = existing.prompt_file_hint if existing else ""
+
+        resolved_wd = rec_wd if (rec_wd and rec_wd.is_dir()) else work_dir
+        resolved_sid = (session_id or "").strip() or (rec_sid or "")
+        if not resolved_sid:
+            found_sid, matched_wd = resolve_cli_session_id(
+                cli_id=target.cli_id,
+                req_name=req_name,
+                work_dir=resolved_wd,
+                started_dt=started_dt or rec_started,
+                prompt_file_hint=rec_hint,
+                agy_brain_dir=self._agy_brain_dir,
+                claude_projects_dir=self._claude_projects_dir,
+                codex_sessions_dir=self._codex_sessions_dir,
+            )
+            if found_sid:
+                resolved_sid = found_sid
+                if matched_wd and matched_wd.is_dir():
+                    resolved_wd = matched_wd
+                if existing is not None:
+                    with self._lock:
+                        existing.session_id = resolved_sid
+                        existing.work_dir = str(resolved_wd)
+
+        preview_cmd, _, _ = build_resume_command(
+            cli_id=target.cli_id,
+            cli_label=target.label,
+            req_name=req_name,
+            work_dir=resolved_wd,
+            session_id=resolved_sid or None,
+            is_running=is_running,
+            which_fn=self._which_fn,
+        )
+        if not preview_cmd:
+            msg = get_cli_missing_guidance(target.cli_id)
+            self._on_log(f"[세션 이어받기 실패] {req_name} · {target.label} 미탐지")
+            return {
+                "ok": False,
+                "errorCode": "CLI_NOT_FOUND",
+                "message": msg,
+            }
+
+        stopped_before = False
+        if is_running:
+            if stop_running_first:
+                self.stop(req_path)
+                stopped_before = True
+                is_running = False
+                # 종료 직후 세션 파일이 방금 기록되었을 수 있으므로 1회 재탐색
+                if not resolved_sid and existing is not None:
+                    resolved_sid = self._resolve_record_session(existing) or ""
+            elif not force_while_running:
+                return {
+                    "ok": False,
+                    "errorCode": "RUNNING_CONFLICT",
+                    "isRunning": True,
+                    "cliId": target.cli_id,
+                    "cliLabel": target.label,
+                    "displayCmd": preview_cmd,
+                    "sessionId": resolved_sid,
+                    "message": (
+                        "이 작업은 현재 백그라운드에서 실행 중입니다. "
+                        "같은 세션을 동시에 이어받으면 작업 내용이나 파일 수정이 꼬일 수 있습니다."
+                    ),
+                }
+
+        ok, cmd_or_err = launch_resume_terminal(
+            cli_id=target.cli_id,
+            cli_label=target.label,
+            req_name=req_name,
+            work_dir=resolved_wd,
+            session_id=resolved_sid or None,
+            is_running=is_running,
+            which_fn=self._which_fn,
+            spawn_fn=self._resume_spawn_fn,
+        )
+        if not ok:
+            self._on_log(f"[세션 이어받기 오류] {req_name} · {cmd_or_err}")
+            return {
+                "ok": False,
+                "errorCode": "RESUME_LAUNCH_FAILED",
+                "message": cmd_or_err,
+            }
+
+        self._on_log(
+            f"[CLI 세션 이어받기] {req_name} · {target.label} · {cmd_or_err}"
+            + (" (백그라운드 중지 후 이어받기)" if stopped_before else "")
+            + (" (실행 중 동시 이어받기 주의)" if is_running else "")
+        )
+        return {
+            "ok": True,
+            "cliId": target.cli_id,
+            "cliLabel": target.label,
+            "displayCmd": cmd_or_err,
+            "sessionId": resolved_sid,
+            "workDir": str(resolved_wd),
+            "stoppedBeforeResume": stopped_before,
+            "message": (
+                f"백그라운드 CLI를 중지하고 새 터미널에서 세션을 이어받았습니다: {cmd_or_err}"
+                if stopped_before
+                else f"새 터미널에서 세션을 이어받았습니다: {cmd_or_err}"
+            ),
+        }
 
     def stop(self, req_path: Path | str) -> Dict[str, Any]:
         """실행 중인 특정 요청의 CLI 자식 프로세스를 즉시 종료한다."""

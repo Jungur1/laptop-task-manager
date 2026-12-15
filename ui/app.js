@@ -27,6 +27,7 @@
     watchTimer: null,
     searchDebounceTimer: null,
     pendingConfirmCb: null,
+    pendingAltConfirmCb: null,
     isRefreshing: false,
     silentNextRefresh: true,
     manualNextPoll: false,
@@ -34,7 +35,7 @@
     lastLogSig: "",
     lastHistorySig: "",
     lastError: "",
-    appVersion: "2.3.0",
+    appVersion: "2.5.0",
     updateStatus: null,
     updateBannerDismissed: false,
     startupUpdateChecked: false,
@@ -532,6 +533,7 @@
       $("untrackBtn").disabled = true;
       $("startCliBtnLabel").textContent = "CLI로 시작";
       $("stopCliBtn").hidden = true;
+      if ($("resumeCliBtn")) $("resumeCliBtn").hidden = true;
       renderCliNotice("", "");
       updateStartShortcutUI(null);
       return;
@@ -561,6 +563,9 @@
       pills.push(
         `<span class="meta-pill cli-running">${iconSvg("terminal")} CLI 실행 중 · ${escapeHtml(cliRun.cliLabel)} (PID ${escapeHtml(cliRun.pid)})</span>`
       );
+      pills.push(
+        `<span class="meta-pill warn">${iconSvg("alert")} 실행 중 · 동시 이어받기 충돌 주의</span>`
+      );
     } else if (cliRun && cliRun.state === "exited" && cliRun.exitCode !== null && cliRun.exitCode !== undefined) {
       const ok = Number(cliRun.exitCode) === 0;
       pills.push(
@@ -570,6 +575,9 @@
       pills.push(`<span class="meta-pill warn">${iconSvg("terminal")} CLI 중지됨 (${escapeHtml(cliRun.cliLabel)})</span>`);
     } else if (cliTarget.supported) {
       pills.push(`<span class="meta-pill">${iconSvg("terminal")} CLI: ${escapeHtml(cliTarget.label)}</span>`);
+    }
+    if (cliRun && cliRun.sessionId) {
+      pills.push(`<span class="meta-pill">세션: ${escapeHtml(cliRun.sessionId.slice(0, 8))}</span>`);
     }
     if (req.isTracking) pills.push(`<span class="meta-pill watch">${iconSvg("eye")} 완료 자동 감지 중</span>`);
     if (req.isDesktopQueue) pills.push(`<span class="meta-pill warn">${iconSvg("alert")} 데스크탑 큐 대상</span>`);
@@ -583,7 +591,25 @@
       ensureRequestBody(req);
     }
 
-    // CLI 시작 / 중지 버튼 및 인라인 안내 바 상태 갱신
+    // CLI 시작 / 중지 / 세션 이어받기 버튼 및 인라인 안내 바 상태 갱신
+    const resumeBtn = $("resumeCliBtn");
+    const resumeLbl = $("resumeCliBtnLabel");
+    const canResumeCli = Boolean(req.canResumeCli || (cliRun && cliRun.canResume));
+    if (resumeBtn) {
+      resumeBtn.hidden = !canResumeCli;
+      resumeBtn.disabled = !canResumeCli;
+      resumeBtn.classList.toggle("conflict-warn", isCliRunning);
+      if (resumeLbl) {
+        resumeLbl.textContent = isCliRunning ? "세션 이어받기 (충돌 주의)" : "세션 이어받기";
+      }
+      if (canResumeCli) {
+        const sidHint = cliRun && cliRun.sessionId ? ` · 세션 ${cliRun.sessionId.slice(0, 8)}` : "";
+        resumeBtn.title = isCliRunning
+          ? `⚠ 실행 중 · 동시 이어받기 충돌 주의 (클릭 시 중지 후 이어받기 또는 확인 후 실행${sidHint})`
+          : `새 터미널에서 이 CLI 세션을 이어받아 대화를 계속합니다${sidHint}`;
+      }
+    }
+
     if (isCliRunning) {
       $("startCliBtnLabel").textContent = `CLI 실행 중 (${cliRun.cliId})`;
       $("stopCliBtn").hidden = false;
@@ -591,7 +617,7 @@
       const latestSnippet = cliRun.lastLine ? ` · 최근 출력: ${cliRun.lastLine}` : "";
       renderCliNotice(
         "running",
-        `${cliRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${cliRun.pid}). 진행 상태와 출력은 아래 로그에서 실시간으로 확인할 수 있습니다${latestSnippet}`,
+        `${cliRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${cliRun.pid}) · ⚠ 동시 이어받기 충돌 주의${latestSnippet}`,
         false
       );
     } else {
@@ -726,6 +752,7 @@
         "자동 감지로 업로드된 작업의 소요 시간, 감지 경로, 알림 파일, 볼트 기록 위치가 여기에 표시됩니다.";
       $("histOpenReqBtn").disabled = true;
       $("histOpenAlertBtn").disabled = true;
+      if ($("histResumeCliBtn")) $("histResumeCliBtn").hidden = true;
       return;
     }
     $("histDetailTitle").textContent = entry.request_name;
@@ -733,19 +760,34 @@
       `<span class="status-pill ${statusMeta(entry.status).cls}">${statusMeta(entry.status).label}</span>`,
       `<span class="meta-pill">${escapeHtml(entry.tool)} (${escapeHtml(entry.queue_name)})</span>`,
       `<span class="meta-pill">${escapeHtml(entry.started_at)} ~ ${escapeHtml(entry.completed_at)} (${escapeHtml(entry.duration_min)}분)</span>`,
+      entry.session_id ? `<span class="meta-pill">세션: ${escapeHtml(entry.session_id.slice(0, 8))}</span>` : "",
     ].join("");
     $("histDetailBody").textContent = [
       `요청 파일: ${entry.request_path}`,
       `작업 폴더: ${entry.work_dir}`,
       `감지 경로: ${entry.detect_source}`,
+      entry.session_id ? `CLI 세션 ID: ${entry.session_id}` : "",
       `알림 파일: ${entry.alert_file || "(없음)"}`,
       `볼트 기록: ${entry.work_log_file || "(없음)"}`,
       "",
       "[결과 요약]",
       entry.result_summary || "(요약 없음)",
-    ].join("\n");
+    ]
+      .filter((line, idx) => idx !== 3 || Boolean(line))
+      .join("\n");
     $("histOpenReqBtn").disabled = !entry.request_path;
     $("histOpenAlertBtn").disabled = !entry.alert_file;
+    const histResumeBtn = $("histResumeCliBtn");
+    if (histResumeBtn) {
+      const toolNorm = String(entry.tool || "").toLowerCase();
+      const canHistResume =
+        toolNorm === "agy" ||
+        toolNorm === "claude-code" ||
+        toolNorm === "codex" ||
+        Boolean(entry.session_id);
+      histResumeBtn.hidden = !canHistResume;
+      histResumeBtn.disabled = !canHistResume;
+    }
   }
 
   function setSelectedTool(tool) {
@@ -949,7 +991,7 @@
           const latestSnippet = activeRun.lastLine ? ` · 최근 출력: ${activeRun.lastLine}` : "";
           renderCliNotice(
             "running",
-            `${activeRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${activeRun.pid}). 진행 상태와 출력은 아래 로그에서 실시간으로 확인할 수 있습니다${latestSnippet}`,
+            `${activeRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${activeRun.pid}) · ⚠ 동시 이어받기 충돌 주의${latestSnippet}`,
             false
           );
         }
@@ -978,7 +1020,7 @@
 
   function renderUpdateUI() {
     const info = state.updateStatus;
-    const curVer = (info && info.currentVersion) || state.appVersion || "2.4.0";
+    const curVer = (info && info.currentVersion) || state.appVersion || "2.5.0";
     const hasUpdate = Boolean(info && info.ok && info.hasUpdate && info.latestVersion);
     const checking = Boolean(info && info.checking);
 
@@ -1128,8 +1170,21 @@
     return state.reqMap.get(state.selectedReqPath) || null;
   }
 
-  function askConfirm(message, onOk) {
+  function askConfirm(message, onOk, options = {}) {
+    $("confirmTitle").textContent = options.title || "데스크탑 큐 충돌 주의";
     $("confirmMessage").textContent = message;
+    $("okConfirmBtn").textContent = options.okText || "그래도 시작";
+    const altBtn = $("altConfirmBtn");
+    if (altBtn) {
+      if (options.altText && typeof options.onAlt === "function") {
+        altBtn.textContent = options.altText;
+        altBtn.hidden = false;
+        state.pendingAltConfirmCb = options.onAlt;
+      } else {
+        altBtn.hidden = true;
+        state.pendingAltConfirmCb = null;
+      }
+    }
     state.pendingConfirmCb = onOk;
     $("confirmModal").hidden = false;
   }
@@ -1232,6 +1287,92 @@
     state.bodyCache.delete(req.path);
     if (res.state) applyStatePayload(res.state, true);
     else await refreshState(true);
+  }
+
+  async function executeResumeCli({
+    reqPath,
+    reqName = "",
+    cliId = "",
+    workDir = "",
+    sessionId = "",
+    forceWhileRunning = false,
+    stopRunningFirst = false,
+  }) {
+    const res = await api().resume_cli_session(
+      reqPath || "",
+      Boolean(forceWhileRunning),
+      Boolean(stopRunningFirst),
+      cliId || "",
+      workDir || "",
+      sessionId || "",
+      reqName || ""
+    );
+    if (res && !res.ok && res.errorCode === "RUNNING_CONFLICT") {
+      const cmdPreview = res.displayCmd || "(세션 이어받기)";
+      const label = res.cliLabel || cliId || "CLI";
+      askConfirm(
+        `이 작업은 현재 백그라운드에서 실행 중입니다.\n` +
+          `같은 세션을 두 곳에서 동시에 이어받으면 작업 내용이나 파일 수정이 꼬일 수 있습니다.\n\n` +
+          `대상: [${label}] ${reqName || reqPath}\n` +
+          `명령: ${cmdPreview}\n\n` +
+          `백그라운드 CLI를 먼저 중지한 뒤 이어받거나, 충돌을 감수하고 새 터미널을 열 수 있습니다.`,
+        () =>
+          executeResumeCli({
+            reqPath,
+            reqName,
+            cliId,
+            workDir,
+            sessionId,
+            forceWhileRunning: true,
+            stopRunningFirst: false,
+          }),
+        {
+          title: "실행 중인 세션 이어받기 — 충돌 주의",
+          okText: "그래도 이어받기",
+          altText: "중지 후 이어받기 (권장)",
+          onAlt: () =>
+            executeResumeCli({
+              reqPath,
+              reqName,
+              cliId,
+              workDir,
+              sessionId,
+              forceWhileRunning: false,
+              stopRunningFirst: true,
+            }),
+        }
+      );
+      return;
+    }
+    showToast((res && res.message) || "세션 이어받기를 실행했습니다.", !(res && res.ok));
+    if (res && res.state) applyStatePayload(res.state, true);
+  }
+
+  async function handleResumeCliSession(reqArg) {
+    const req = reqArg || getSelectedRequest();
+    if (!req) {
+      showToast("세션을 이어받을 요청을 먼저 선택하세요.", true);
+      return;
+    }
+    await executeResumeCli({
+      reqPath: req.path,
+      reqName: req.name,
+      cliId: (req.cliRun && req.cliRun.cliId) || (req.cliTarget && req.cliTarget.cliId) || "",
+      workDir: (req.cliRun && req.cliRun.workDir) || $("workDirInput").value || req.workFolder || "",
+      sessionId: (req.cliRun && req.cliRun.sessionId) || "",
+    });
+  }
+
+  async function handleHistoryResumeCli() {
+    const entry = state.history[state.selectedHistoryIdx];
+    if (!entry) return;
+    await executeResumeCli({
+      reqPath: entry.request_path || "",
+      reqName: entry.request_name || "",
+      cliId: entry.tool || "",
+      workDir: entry.work_dir || "",
+      sessionId: entry.session_id || "",
+    });
   }
 
   async function handleCopyPrompt() {
@@ -1691,6 +1832,9 @@
     $("startTaskBtn").addEventListener("click", () => triggerTaskStart("gui"));
     $("startCliBtn").addEventListener("click", () => triggerTaskStart("cli"));
     $("stopCliBtn").addEventListener("click", handleStopCliTask);
+    if ($("resumeCliBtn")) {
+      $("resumeCliBtn").addEventListener("click", () => handleResumeCliSession());
+    }
     $("cliFallbackGuiBtn").addEventListener("click", () => triggerTaskStart("gui"));
     $("copyPromptBtn").addEventListener("click", handleCopyPrompt);
     $("launchAppBtn").addEventListener("click", () => handleLaunchAppOnly());
@@ -1741,7 +1885,10 @@
       showToast("활동 로그를 클립보드에 복사했습니다.");
     });
 
-    // 이력 열기 버튼
+    // 이력 열기 및 세션 이어받기 버튼
+    if ($("histResumeCliBtn")) {
+      $("histResumeCliBtn").addEventListener("click", handleHistoryResumeCli);
+    }
     $("histOpenReqBtn").addEventListener("click", async () => {
       const entry = state.history[state.selectedHistoryIdx];
       if (entry && entry.request_path) {
@@ -1795,9 +1942,18 @@
     const closeConfirm = () => {
       $("confirmModal").hidden = true;
       state.pendingConfirmCb = null;
+      state.pendingAltConfirmCb = null;
+      if ($("altConfirmBtn")) $("altConfirmBtn").hidden = true;
     };
     $("closeConfirmBtn").addEventListener("click", closeConfirm);
     $("cancelConfirmBtn").addEventListener("click", closeConfirm);
+    if ($("altConfirmBtn")) {
+      $("altConfirmBtn").addEventListener("click", async () => {
+        const cb = state.pendingAltConfirmCb;
+        closeConfirm();
+        if (cb) await cb();
+      });
+    }
     $("okConfirmBtn").addEventListener("click", async () => {
       const cb = state.pendingConfirmCb;
       closeConfirm();

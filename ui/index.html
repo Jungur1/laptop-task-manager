@@ -268,6 +268,13 @@
                 </svg>
                 <span>CLI 중지</span>
               </button>
+              <button class="glass-btn resume-cta" id="resumeCliBtn" hidden title="백그라운드 CLI 세션을 새 터미널에서 이어받기">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="15 14 20 9 15 4"/>
+                  <path d="M4 20v-7a4 4 0 0 1 4-4h12"/>
+                </svg>
+                <span id="resumeCliBtnLabel">세션 이어받기</span>
+              </button>
               <button class="glass-btn" id="copyPromptBtn">
                 <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
                   <rect x="9" y="9" width="13" height="13" rx="2"/>
@@ -325,6 +332,7 @@
               <div class="meta-pills" id="histDetailMeta"></div>
             </div>
             <div class="detail-actions">
+              <button class="glass-btn sm resume-cta" id="histResumeCliBtn" hidden title="완료된 CLI 세션을 새 터미널에서 이어받기">세션 이어받기</button>
               <button class="glass-btn sm" id="histOpenReqBtn" disabled>요청 파일 열기</button>
               <button class="glass-btn sm" id="histOpenAlertBtn" disabled>알림 파일 열기</button>
             </div>
@@ -448,7 +456,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="settingsTitle">노트북 작업 관리 설정</h3>
-          <span class="version-tag" id="aboutVersionTag">v2.4.0</span>
+          <span class="version-tag" id="aboutVersionTag">v2.5.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeSettingsBtn" aria-label="설정 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -517,7 +525,7 @@
           <div class="update-settings-top">
             <div class="update-settings-copy">
               <strong id="cfgUpdateHeadline">앱 업데이트 (GitHub Releases)</strong>
-              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.4.0 · 아직 확인하지 않았습니다.</span>
+              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.5.0 · 아직 확인하지 않았습니다.</span>
             </div>
             <div class="update-settings-actions">
               <button type="button" class="glass-btn sm" id="openUpdateModalFromSettingsBtn" hidden>새 버전 보기</button>
@@ -584,6 +592,7 @@
       </div>
       <div class="modal-foot">
         <button class="glass-btn" id="cancelConfirmBtn">취소</button>
+        <button class="glass-btn primary-soft sm" id="altConfirmBtn" hidden>중지 후 이어받기 (권장)</button>
         <button class="glass-btn cta sm" id="okConfirmBtn">그래도 시작</button>
       </div>
     </div>
@@ -595,7 +604,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="updateModalTitle">앱 업데이트 정보</h3>
-          <span class="version-tag" id="updateModalVersionPill">v2.4.0</span>
+          <span class="version-tag" id="updateModalVersionPill">v2.5.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeUpdateModalBtn" aria-label="업데이트 창 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>

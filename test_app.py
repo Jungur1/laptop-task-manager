@@ -1341,6 +1341,262 @@ console.log("JS_SHORTCUT_TESTS_OK");
             api_restarted.check_updates(manual=True)
             self.assertEqual(call_count["n"], 4)
 
+    def test_cli_session_resolution_and_resume_commands(self) -> None:
+        """agy·claude-code·codex 세션 ID 탐색, 이어받기 명령 생성, EncodedCommand 터미널 실행을 검증한다."""
+        import base64
+        import json
+
+        from core.cli_runner import (
+            _encode_claude_project_dir,
+            build_resume_command,
+            launch_resume_terminal,
+            resolve_cli_session_id,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work_dir = root / "proj"
+            work_dir.mkdir(parents=True)
+            now = datetime.now()
+            iso_now = now.isoformat(timespec="seconds")
+
+            # 1. agy 세션 파일 생성 및 탐색
+            agy_brain = root / "agy_brain"
+            agy_uuid = "11111111-2222-3333-4444-555555555555"
+            agy_log = agy_brain / agy_uuid / ".system_generated" / "logs" / "transcript.jsonl"
+            agy_log.parent.mkdir(parents=True)
+            req_name = "20261215-1627-뮤이-agy-laptop-세션테스트.md"
+            agy_log.write_text(
+                json.dumps({"created_at": iso_now, "content": f"요청 파일: G:\\vault\\00 요청함\\{req_name}"}, ensure_ascii=False)
+                + "\n",
+                encoding="utf-8",
+            )
+            found_agy, _ = resolve_cli_session_id(
+                "agy", req_name, work_dir=work_dir, started_dt=now, agy_brain_dir=agy_brain
+            )
+            self.assertEqual(found_agy, agy_uuid)
+
+            # 2. claude-code 세션 파일 생성 및 탐색
+            claude_projects = root / "claude_projects"
+            claude_uuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+            claude_proj_dir = claude_projects / _encode_claude_project_dir(work_dir)
+            claude_proj_dir.mkdir(parents=True)
+            (claude_proj_dir / f"{claude_uuid}.jsonl").write_text(
+                json.dumps({"timestamp": iso_now, "message": f"처리 대상: {req_name}"}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            found_claude, matched_wd = resolve_cli_session_id(
+                "claude-code", req_name, work_dir=work_dir, started_dt=now, claude_projects_dir=claude_projects
+            )
+            self.assertEqual(found_claude, claude_uuid)
+            self.assertEqual(matched_wd, work_dir)
+
+            # 3. codex 세션 파일 생성 및 탐색
+            codex_dir = root / "codex_sessions" / "2026" / "12" / "15"
+            codex_dir.mkdir(parents=True)
+            codex_uuid = "99999999-8888-7777-6666-555555555555"
+            (codex_dir / f"rollout-{codex_uuid}.jsonl").write_text(
+                json.dumps({"id": codex_uuid, "timestamp": iso_now, "prompt": req_name}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            found_codex, _ = resolve_cli_session_id(
+                "codex", req_name, work_dir=work_dir, started_dt=now, codex_sessions_dir=root / "codex_sessions"
+            )
+            self.assertEqual(found_codex, codex_uuid)
+
+            # 4. build_resume_command & launch_resume_terminal 검증 (wt.exe 및 fallback)
+            def _fake_which(name: str) -> str | None:
+                mapping = {
+                    "agy": r"C:\FakeBin\agy.exe",
+                    "claude": r"C:\FakeBin\claude.exe",
+                    "codex": r"C:\FakeBin\codex.exe",
+                    "wt.exe": r"C:\FakeBin\wt.exe",
+                    "powershell.exe": r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+                }
+                return mapping.get(name)
+
+            cmd_agy, ps_agy, _ = build_resume_command(
+                "agy", "Antigravity CLI (agy)", req_name, work_dir, agy_uuid, is_running=True, which_fn=_fake_which
+            )
+            self.assertEqual(cmd_agy, f"agy --resume {agy_uuid}")
+            self.assertIn("동시 입력 시 작업이 꼬일 수 있습니다", ps_agy)
+            self.assertIn(f"--resume '{agy_uuid}'", ps_agy)
+
+            cmd_agy_fb, ps_agy_fb, _ = build_resume_command(
+                "agy", "Antigravity CLI (agy)", req_name, work_dir, None, which_fn=_fake_which
+            )
+            self.assertIn("conversations list", cmd_agy_fb)
+            self.assertIn("conversations list", ps_agy_fb)
+
+            cmd_claude, ps_claude, _ = build_resume_command(
+                "claude-code", "Claude Code CLI (claude)", req_name, work_dir, claude_uuid, which_fn=_fake_which
+            )
+            self.assertEqual(cmd_claude, f"claude --resume {claude_uuid}")
+            self.assertIn(f"--resume '{claude_uuid}'", ps_claude)
+
+            cmd_codex, ps_codex, _ = build_resume_command(
+                "codex", "Codex CLI (codex)", req_name, work_dir, codex_uuid, which_fn=_fake_which
+            )
+            self.assertEqual(cmd_codex, f"codex resume {codex_uuid}")
+            self.assertIn(f"resume '{codex_uuid}'", ps_codex)
+
+            launched: list[tuple[list[str], dict[str, Any]]] = []
+
+            def _capture_launch(cmd: list[str], **kwargs: Any) -> Any:
+                launched.append((cmd, kwargs))
+                return object()
+
+            ok, disp = launch_resume_terminal(
+                "agy",
+                "Antigravity CLI (agy)",
+                req_name,
+                work_dir,
+                agy_uuid,
+                which_fn=_fake_which,
+                spawn_fn=_capture_launch,
+            )
+            self.assertTrue(ok)
+            self.assertEqual(disp, f"agy --resume {agy_uuid}")
+            self.assertEqual(len(launched), 1)
+            self.assertIn("-EncodedCommand", launched[0][0])
+            enc_idx = launched[0][0].index("-EncodedCommand") + 1
+            decoded = base64.b64decode(launched[0][0][enc_idx]).decode("utf-16-le")
+            self.assertIn(agy_uuid, decoded)
+
+    def test_cli_resume_conflict_guard_stop_and_history_persistence(self) -> None:
+        """실행 중 CLI 동시 이어받기 충돌 차단·중지 후 이어받기·강제 이어받기·이력 session_id 저장을 검증한다."""
+        import base64
+        import json
+        import threading
+        import time
+
+        class _FakeProc:
+            def __init__(self, gate: threading.Event) -> None:
+                self.pid = 0
+                self._gate = gate
+                self.terminated = False
+                self.stdout = None
+
+            def poll(self) -> int | None:
+                return 0 if self._gate.is_set() else None
+
+            def wait(self, timeout: float | None = None) -> int:
+                self._gate.wait(timeout=timeout)
+                return 0
+
+            def terminate(self) -> None:
+                self.terminated = True
+                self._gate.set()
+
+            def kill(self) -> None:
+                self.terminated = True
+                self._gate.set()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            inbox = vault / "00 요청함"
+            work_dir = root / "work"
+            agy_brain = root / "agy_brain"
+            hist_path = root / "history.json"
+            inbox.mkdir(parents=True)
+            work_dir.mkdir(parents=True)
+
+            today = datetime.now().strftime("%Y%m%d")
+            req_file = inbox / f"{today}-1630-뮤이-agy-laptop-세션이어받기검증.md"
+            write_utf8(
+                req_file,
+                "---\ntype: 요청\nfrom: 뮤이\nto: agy-laptop\nstatus: 대기\ncreated: 2026-12-15 16:30\n---\n\n## 요청\n- 할 일: 세션 이어받기 충돌 방지 검증\n",
+            )
+
+            # agy 세션 transcript 준비
+            sid = "12345678-1234-5678-9abc-def012345678"
+            tlog = agy_brain / sid / ".system_generated" / "logs" / "transcript.jsonl"
+            tlog.parent.mkdir(parents=True)
+            tlog.write_text(
+                json.dumps(
+                    {"created_at": datetime.now().isoformat(timespec="seconds"), "content": f"요청: {req_file.name}"},
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            gate = threading.Event()
+            fake_proc = _FakeProc(gate)
+            resumed_calls: list[list[str]] = []
+
+            def _fake_which(name: str) -> str | None:
+                if name in {"agy", "powershell.exe", "powershell", "wt.exe"}:
+                    return f"C:\\FakeBin\\{name}"
+                return None
+
+            mgr = CliProcessManager(
+                which_fn=_fake_which,
+                spawn_fn=lambda _cmd, **_kw: fake_proc,
+                resume_spawn_fn=lambda cmd, **_kw: resumed_calls.append(cmd) or object(),
+                agy_brain_dir=agy_brain,
+            )
+            api = DashboardAPI(history_path=hist_path, cli_manager=mgr, config_path=root / "config.json")
+            api.cfg["vault"] = str(vault)
+            api.cfg["inbox"] = str(inbox)
+            api.cfg["workDir"] = str(work_dir)
+            api.watcher.update_config(api.cfg)
+            api.get_state("laptop_pending")
+
+            # 1. 백그라운드 CLI 시작
+            st = api.start_cli_task(str(req_file), str(work_dir))
+            self.assertTrue(st["ok"], msg=st)
+            self.assertEqual(mgr.running_count(), 1)
+
+            # 2. 실행 중 기본 이어받기 호출 시 충돌 방지로 차단되어야 함
+            c_res = api.resume_cli_session(str(req_file))
+            self.assertFalse(c_res["ok"])
+            self.assertEqual(c_res["errorCode"], "RUNNING_CONFLICT")
+            self.assertTrue(c_res["isRunning"])
+            self.assertEqual(c_res["sessionId"], sid)
+            self.assertEqual(len(resumed_calls), 0)
+
+            # 3. 강제 이어받기(force_while_running=True) 시 경고 포함 터미널 실행
+            f_res = api.resume_cli_session(str(req_file), force_while_running=True)
+            self.assertTrue(f_res["ok"], msg=f_res)
+            self.assertEqual(len(resumed_calls), 1)
+            enc = resumed_calls[0][resumed_calls[0].index("-EncodedCommand") + 1]
+            decoded_warn = base64.b64decode(enc).decode("utf-16-le")
+            self.assertIn("동시 입력 시 작업이 꼬일 수 있습니다", decoded_warn)
+
+            # 4. 중지 후 이어받기(stop_running_first=True) 시 백그라운드 프로세스 먼저 종료 후 터미널 실행
+            s_res = api.resume_cli_session(str(req_file), stop_running_first=True)
+            self.assertTrue(s_res["ok"], msg=s_res)
+            self.assertTrue(s_res["stoppedBeforeResume"])
+            self.assertTrue(fake_proc.terminated)
+            self.assertEqual(mgr.running_count(), 0)
+            self.assertEqual(len(resumed_calls), 2)
+
+            # 5. 완료 시 HistoryEntry.session_id 영구 저장 및 이력 기반 이어받기 검증
+            write_utf8(
+                req_file,
+                read_utf8(req_file).replace("status: 처리중", "status: 완료")
+                + "\n## 결과\n- 2026-12-15 16:35 · 완료 · 세션 이어받기 테스트 완료\n",
+            )
+            time.sleep(0.05)
+            poll = api.poll_watcher()
+            self.assertEqual(poll["completedCount"], 1)
+            hist = load_history(hist_path)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist[0].session_id, sid)
+
+            h_res = api.resume_cli_session(
+                hist[0].request_path,
+                cli_id_override=hist[0].tool,
+                work_dir_override=hist[0].work_dir,
+                session_id_override=hist[0].session_id,
+                req_name_override=hist[0].request_name,
+            )
+            self.assertTrue(h_res["ok"], msg=h_res)
+            self.assertEqual(h_res["displayCmd"], f"agy --resume {sid}")
+            self.assertEqual(len(resumed_calls), 3)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
