@@ -77,6 +77,8 @@ def main() -> int:
     window_holder: list[NativeWebViewWindow] = []
 
     def _on_closing() -> bool:
+        if api.is_updating_restart():
+            return True
         running = api.cli_manager.running_count()
         if running <= 0:
             return True

@@ -119,12 +119,12 @@
         </span>
         <div class="update-banner-copy">
           <strong id="updateBannerTitle">새 버전이 출시되었습니다</strong>
-          <span id="updateBannerMsg">업데이트 상세에서 변경 사항과 수동 교체 순서를 확인하세요.</span>
+          <span id="updateBannerMsg">업데이트 버튼을 누르면 SHA-256 검증 후 config.json·data/를 유지한 채 자동 교체 및 재시작합니다.</span>
         </div>
       </div>
       <div class="update-banner-actions">
         <button class="glass-btn sm" id="updateBannerDetailBtn">상세 보기</button>
-        <button class="glass-btn sm primary-soft" id="updateBannerDownloadBtn">다운로드</button>
+        <button class="glass-btn sm primary-soft" id="updateBannerDownloadBtn">업데이트</button>
         <button class="glass-btn icon-only sm" id="updateBannerDismissBtn" title="이번 실행에서 배너 닫기" aria-label="배너 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
@@ -525,7 +525,7 @@
           <div class="update-settings-top">
             <div class="update-settings-copy">
               <strong id="cfgUpdateHeadline">앱 업데이트 (GitHub Releases)</strong>
-              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.5.0 · 아직 확인하지 않았습니다.</span>
+              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.7.0 · 아직 확인하지 않았습니다.</span>
             </div>
             <div class="update-settings-actions">
               <button type="button" class="glass-btn sm" id="openUpdateModalFromSettingsBtn" hidden>새 버전 보기</button>
@@ -604,7 +604,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="updateModalTitle">앱 업데이트 정보</h3>
-          <span class="version-tag" id="updateModalVersionPill">v2.5.0</span>
+          <span class="version-tag" id="updateModalVersionPill">v2.7.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeUpdateModalBtn" aria-label="업데이트 창 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -616,21 +616,45 @@
           <span class="muted-text" id="updateModalPublishedAt"></span>
         </div>
         <pre class="update-notes-box" id="updateModalNotes">릴리스 노트가 없습니다.</pre>
-        <div class="update-guide-box">
-          <strong>수동 교체 순서 (자동 덮어쓰기 없음)</strong>
+        <div class="update-progress-box" id="updateProgressBox" hidden>
+          <div class="update-progress-head">
+            <strong id="updateProgressStage">업데이트 준비 중</strong>
+            <span class="update-progress-pct" id="updateProgressPct">0%</span>
+          </div>
+          <div class="update-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updateProgressTrack">
+            <div class="update-progress-fill" id="updateProgressFill" style="width: 0%;"></div>
+          </div>
+          <div class="update-progress-meta">
+            <span id="updateProgressMsg">새 버전을 준비하는 중입니다...</span>
+            <span class="update-progress-sha" id="updateProgressSha" hidden></span>
+          </div>
+        </div>
+        <div class="update-recovery-box" id="updateRecoveryBox" hidden>
+          <strong>업데이트 실패 · 기존 버전 유지됨</strong>
+          <p id="updateRecoveryError"></p>
+          <p class="update-recovery-guide" id="updateRecoveryGuide"></p>
+          <div class="update-recovery-actions">
+            <button type="button" class="glass-btn sm primary-soft" id="updateRetryBtn">다시 시도</button>
+            <button type="button" class="glass-btn sm" id="updateManualFallbackBtn">수동 다운로드 (GitHub)</button>
+          </div>
+        </div>
+        <div class="update-guide-box" id="updateGuideBox">
+          <strong>자동 업데이트 안내 (안전 교체 · 자동 재시작)</strong>
           <ol>
-            <li>아래 <strong>다운로드</strong> 버튼으로 최신 <code>.zip</code> 패키지를 브라우저에서 내려받습니다.</li>
-            <li>실행 중인 <strong>노트북 작업 관리</strong> 창을 완전히 닫습니다.</li>
-            <li>내려받은 <code>.zip</code>을 기존 설치 폴더에 압축 해제해 덮어씁니다 (<code>config.json</code>·<code>data/</code> 유지).</li>
-            <li><code>LaptopTaskManager.exe</code>를 다시 실행해 새 버전을 확인합니다.</li>
+            <li><strong>업데이트</strong> 버튼을 누르면 GitHub 릴리스 패키지를 내려받아 <strong>SHA-256 무결성</strong>을 자동 검증합니다.</li>
+            <li>검증이 통과하면 <code>config.json</code>과 <code>data/</code>를 그대로 유지한 채 앱 파일을 교체하고 새 버전으로 자동 재시작합니다.</li>
+            <li>다운로드·검증·교체 중 오류가 발생하면 기존 버전이 그대로 유지되며 수동 복구 안내가 표시됩니다.</li>
           </ol>
         </div>
       </div>
       <div class="modal-foot modal-foot-split">
-        <button class="glass-btn subtle sm" id="updateOpenReleaseBtn">GitHub 릴리스 페이지 열기</button>
+        <div class="modal-foot-left">
+          <button class="glass-btn subtle sm" id="updateOpenReleaseBtn">GitHub 릴리스 페이지</button>
+          <button class="glass-btn subtle sm" id="updateManualDownloadBtn">수동 다운로드</button>
+        </div>
         <div class="modal-foot-right">
           <button class="glass-btn" id="cancelUpdateModalBtn">닫기</button>
-          <button class="glass-btn cta sm" id="updateDownloadBtn">다운로드</button>
+          <button class="glass-btn cta sm" id="updateDownloadBtn">업데이트</button>
         </div>
       </div>
     </div>

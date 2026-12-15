@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 APP_TAG = f"v{APP_VERSION}"
 APP_RELEASE_TITLE = f"Laptop Task Manager {APP_TAG}"
 

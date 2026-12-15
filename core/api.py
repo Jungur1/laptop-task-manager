@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 import time
 import webbrowser
@@ -20,6 +21,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import (
+    APP_DIR,
+    DATA_DIR,
     DESKTOP_RESERVED_QUEUES,
     load_config,
     sanitize_queue_name,
@@ -34,9 +37,12 @@ from .shortcuts import (
 )
 from .updater import (
     build_cached_result,
+    compare_semver,
     fetch_latest_release,
     is_cache_valid_for_today,
     is_safe_update_url,
+    prepare_and_apply_update,
+    read_and_consume_update_result,
     sanitize_update_cache,
 )
 from .version import APP_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_URL
@@ -117,13 +123,36 @@ class DashboardAPI:
         cli_manager: Optional[CliProcessManager] = None,
         config_path: Path | None = None,
         update_fetcher: Optional[Callable[[str, float], Tuple[int, str, Dict[str, str]]]] = None,
+        app_dir: Path | None = None,
+        data_dir: Path | None = None,
     ) -> None:
+        self.app_dir: Path = app_dir or APP_DIR
+        self.data_dir: Path = data_dir or DATA_DIR
         self.config_path = config_path
         self.cfg: Dict[str, Any] = load_config(config_path)
         self.history_path = history_path
         self._update_fetcher = update_fetcher
         self._update_checking: bool = False
         self._update_manual_last: bool = False
+        self._update_installing: bool = False
+        self._updating_restart: bool = False
+        self._update_install_state: Dict[str, Any] = {
+            "active": False,
+            "stage": "idle",
+            "percent": 0,
+            "message": "",
+            "fromVersion": APP_VERSION,
+            "toVersion": "",
+            "assetName": "",
+            "downloadedBytes": 0,
+            "totalBytes": 0,
+            "sha256": "",
+            "sha256Verified": False,
+            "errorCode": "",
+            "errorMessage": "",
+            "recoveryGuide": "",
+        }
+        self._last_update_result: Optional[Dict[str, Any]] = None
         self._update_info: Dict[str, Any] = self._init_update_info_from_cfg(self.cfg)
         self._lock = threading.RLock()
         self.logs: List[str] = []
@@ -159,6 +188,40 @@ class DashboardAPI:
             history_path=history_path,
             session_id_resolver=self.cli_manager.get_session_id,
         )
+        self._consume_startup_update_result()
+
+    def _consume_startup_update_result(self) -> None:
+        """직전 자동 업데이트 실행 결과(data/update_result.json)를 읽어 로그·상태에 반영한다."""
+        result = read_and_consume_update_result(self.data_dir)
+        if not result:
+            return
+        self._last_update_result = result
+        status = str(result.get("status") or "")
+        from_ver = str(result.get("fromVersion") or "")
+        to_ver = str(result.get("toVersion") or APP_VERSION)
+        if status == "success":
+            self._append_log(f"[업데이트 완료] v{from_ver} → v{to_ver} 자동 업데이트가 완료되었습니다.")
+            # 캐시된 최신 버전이 현재 버전 이하이면 배지가 바로 사라지도록 갱신
+            cached = self.cfg.get("updateCheckCache")
+            if isinstance(cached, dict):
+                cmp_val = compare_semver(APP_VERSION, str(cached.get("latestVersion") or ""))
+                if cmp_val is not None and cmp_val <= 0:
+                    rebuilt = build_cached_result(cached, current_version=APP_VERSION)
+                    self._update_info = rebuilt
+                    updated_cfg = dict(self.cfg)
+                    updated_cfg["updateCheckCache"] = sanitize_update_cache(rebuilt)
+                    self.cfg = updated_cfg
+                    try:
+                        save_config(updated_cfg, self.config_path)
+                    except Exception:
+                        pass
+        elif status == "failed":
+            err_msg = str(result.get("errorMessage") or "교체 실패")
+            self._append_log(f"[업데이트 실패] {err_msg} (기존 버전 유지됨)")
+
+    def is_updating_restart(self) -> bool:
+        with self._lock:
+            return bool(self._updating_restart)
 
     def _init_update_info_from_cfg(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
         cache = cfg.get("updateCheckCache")
@@ -1187,7 +1250,124 @@ class DashboardAPI:
             info["autoCheckUpdates"] = bool(self.cfg.get("autoCheckUpdates", True))
             info["currentVersion"] = APP_VERSION
             info["repoUrl"] = GITHUB_REPO_URL
+            info["canAutoUpdate"] = bool(getattr(sys, "frozen", False))
+            info["installing"] = self._update_installing
+            info["installState"] = dict(self._update_install_state)
+            info["lastUpdateResult"] = dict(self._last_update_result) if self._last_update_result else None
             return info
+
+    def get_update_install_state(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._update_install_state)
+
+    def clear_last_update_result(self) -> Dict[str, Any]:
+        with self._lock:
+            self._last_update_result = None
+        return {"ok": True}
+
+    def start_auto_update(self) -> Dict[str, Any]:
+        """GitHub 릴리스에서 새 버전을 내려받아 SHA-256 검증 후 config.json·data/ 보존 교체 및 자동 재시작을 시작한다."""
+        with self._lock:
+            if self._update_installing:
+                return {
+                    "ok": False,
+                    "started": False,
+                    "errorCode": "ALREADY_UPDATING",
+                    "message": "이미 자동 업데이트가 진행 중입니다.",
+                    "installState": dict(self._update_install_state),
+                }
+            info = dict(self._update_info)
+            if not info.get("ok") or not info.get("hasUpdate") or not info.get("latestVersion"):
+                return {
+                    "ok": False,
+                    "started": False,
+                    "errorCode": "NO_UPDATE_AVAILABLE",
+                    "message": "적용할 새 버전 정보가 없습니다. 먼저 업데이트 확인을 실행하세요.",
+                    "installState": dict(self._update_install_state),
+                }
+            self._update_installing = True
+            self._update_install_state = {
+                "active": True,
+                "stage": "preparing",
+                "percent": 1,
+                "message": f"v{info.get('latestVersion')} 업데이트를 시작합니다...",
+                "fromVersion": APP_VERSION,
+                "toVersion": str(info.get("latestVersion") or ""),
+                "assetName": str(info.get("assetName") or ""),
+                "downloadedBytes": 0,
+                "totalBytes": int(info.get("assetSize") or 0),
+                "sha256": "",
+                "sha256Verified": False,
+                "errorCode": "",
+                "errorMessage": "",
+                "recoveryGuide": "",
+            }
+
+        self._append_log(f"[자동 업데이트] v{APP_VERSION} → v{info.get('latestVersion')} 시작")
+
+        def _on_progress(progress_payload: Dict[str, Any]) -> None:
+            with self._lock:
+                self._update_install_state = dict(progress_payload)
+            self._notify_js("__onUpdateProgress")
+
+        def _worker() -> None:
+            result: Dict[str, Any] = {}
+            try:
+                result = prepare_and_apply_update(
+                    info,
+                    install_dir=self.app_dir,
+                    current_version=APP_VERSION,
+                    on_progress=_on_progress,
+                )
+            except Exception as exc:
+                result = {
+                    "ok": False,
+                    "active": False,
+                    "stage": "error",
+                    "percent": 0,
+                    "message": f"자동 업데이트 중 오류: {exc}",
+                    "errorCode": "UNKNOWN_ERROR",
+                    "errorMessage": str(exc),
+                }
+                with self._lock:
+                    self._update_install_state = dict(result)
+                self._notify_js("__onUpdateProgress")
+
+            if result.get("ok"):
+                self._append_log(
+                    f"[자동 업데이트] SHA-256 검증 통과({str(result.get('sha256', ''))[:12]}...) · "
+                    f"v{info.get('latestVersion')} 교체 후 재시작합니다."
+                )
+                with self._lock:
+                    self._updating_restart = True
+                # UI가 '재시작 중' 상태를 표시할 짧은 시간 확보 후 안전 종료
+                time.sleep(0.4)
+                try:
+                    self.shutdown()
+                except Exception:
+                    pass
+                win = self._window
+                if win is not None:
+                    try:
+                        win.destroy()
+                    except Exception:
+                        pass
+            else:
+                with self._lock:
+                    self._update_installing = False
+                self._append_log(
+                    f"[자동 업데이트 실패] {result.get('errorMessage') or result.get('message') or '알 수 없는 오류'}"
+                )
+                self._notify_js("__onUpdateProgress")
+
+        t = threading.Thread(target=_worker, name="ltm-auto-update", daemon=True)
+        t.start()
+        return {
+            "ok": True,
+            "started": True,
+            "message": f"v{info.get('latestVersion')} 자동 업데이트를 시작합니다.",
+            "installState": self.get_update_install_state(),
+        }
 
     def check_updates(self, manual: bool = False) -> Dict[str, Any]:
         """GitHub Releases 최신 버전을 확인한다(인증 토큰 미사용, 볼트 데이터 미전송)."""

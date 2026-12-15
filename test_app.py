@@ -1839,6 +1839,257 @@ console.log("JS_SHORTCUT_TESTS_OK");
         self.assertIn("workDirOverrides", js_text)
         self.assertIn("runSafeAction", js_text)
 
+    def test_v270_parse_release_sha256_and_checksum_sources(self) -> None:
+        """v2.7.0: GitHub asset digest, SHA256SUMS.txt, 릴리스 본문에서 SHA-256을 정확히 추출한다."""
+        from core.updater import parse_release_payload, parse_sha256_text
+
+        fake_sha = "a" * 64
+        payload_digest = {
+            "tag_name": "v2.7.0",
+            "name": "Laptop Task Manager v2.7.0",
+            "published_at": "2026-12-15T09:00:00Z",
+            "html_url": "https://github.com/Jungur1/laptop-task-manager/releases/tag/v2.7.0",
+            "body": "자동 업데이트 추가",
+            "assets": [
+                {
+                    "name": "laptop-task-manager-v2.7.0.zip",
+                    "size": 123456,
+                    "digest": f"sha256:{fake_sha}",
+                    "browser_download_url": "https://github.com/Jungur1/laptop-task-manager/releases/download/v2.7.0/laptop-task-manager-v2.7.0.zip",
+                },
+                {
+                    "name": "SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/Jungur1/laptop-task-manager/releases/download/v2.7.0/SHA256SUMS.txt",
+                },
+            ],
+        }
+        parsed = parse_release_payload(payload_digest, current_version="2.6.0")
+        self.assertTrue(parsed["ok"])
+        self.assertTrue(parsed["hasUpdate"])
+        self.assertEqual(parsed["assetSha256"], fake_sha)
+        self.assertEqual(parsed["assetSize"], 123456)
+        self.assertTrue(parsed["checksumUrl"].endswith("/SHA256SUMS.txt"))
+
+        # digest가 없고 본문에만 SHA-256이 있는 경우
+        fake_sha_notes = "b" * 64
+        payload_notes = {
+            "tag_name": "v2.7.0",
+            "html_url": "https://github.com/Jungur1/laptop-task-manager/releases/tag/v2.7.0",
+            "body": f"- SHA-256: `{fake_sha_notes}`",
+            "assets": [
+                {
+                    "name": "laptop-task-manager-v2.7.0.zip",
+                    "browser_download_url": "https://github.com/Jungur1/laptop-task-manager/releases/download/v2.7.0/laptop-task-manager-v2.7.0.zip",
+                }
+            ],
+        }
+        parsed_notes = parse_release_payload(payload_notes, current_version="2.6.0")
+        self.assertEqual(parsed_notes["assetSha256"], fake_sha_notes)
+
+        # SHA256SUMS.txt 파싱
+        sums_text = f"{'c'*64}  other.zip\n{'d'*64}  laptop-task-manager-v2.7.0.zip\n"
+        self.assertEqual(parse_sha256_text(sums_text, "laptop-task-manager-v2.7.0.zip"), "d" * 64)
+
+    def test_v270_auto_update_e2e_replace_preserve_and_rollback(self) -> None:
+        """v2.7.0: 로컬 HTTP 서버를 통해 SHA-256 검증·실패 차단·config.json/data/ 보존 교체·롤백을 실전 검증한다."""
+        import http.server
+        import json
+        import threading
+        import time
+        import zipfile
+        from core.updater import (
+            compute_sha256,
+            extract_and_validate_zip,
+            prepare_and_apply_update,
+            UpdateError,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            serve_dir = root / "serve"
+            serve_dir.mkdir()
+            install_dir = root / "install"
+            install_dir.mkdir()
+            (install_dir / "data").mkdir()
+
+            # 기존 설치 상태 (v2.6.0) + 보존해야 할 config.json, data/history.json
+            (install_dir / "LaptopTaskManager.exe").write_bytes(b"OLD_EXE_V260")
+            (install_dir / "old_only.txt").write_text("remove_me", encoding="utf-8")
+            orig_cfg = json.dumps({"queueName": "laptop", "vault": "G:\\keep"}, ensure_ascii=False)
+            (install_dir / "config.json").write_text(orig_cfg, encoding="utf-8")
+            (install_dir / "data" / "history.json").write_text('[{"id":"keep-1"}]', encoding="utf-8")
+
+            # 새 버전 ZIP 생성 (의도적으로 config.json도 넣어 페이로드에서 제거되는지 검증)
+            zip_path = serve_dir / "laptop-task-manager-v2.7.0.zip"
+            with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("LaptopTaskManager/LaptopTaskManager.exe", b"NEW_EXE_V270_BINARY")
+                zf.writestr("LaptopTaskManager/new_feature.txt", "hello v2.7.0")
+                zf.writestr("LaptopTaskManager/config.json", '{"queueName":"SHOULD_NOT_OVERWRITE"}')
+            good_sha = compute_sha256(zip_path)
+            (serve_dir / "SHA256SUMS.txt").write_text(f"{good_sha}  {zip_path.name}\n", encoding="utf-8")
+
+            # Zip Slip 악성 압축 차단 테스트
+            bad_zip = root / "zipslip.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.txt", "evil")
+            with self.assertRaises(UpdateError) as ctx_slip:
+                extract_and_validate_zip(bad_zip, root / "slip_out")
+            self.assertEqual(ctx_slip.exception.code, "UNSAFE_ZIP_PATH")
+
+            # 로컬 HTTP 서버 기동
+            class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+                def __init__(self, *a, **kw):
+                    super().__init__(*a, directory=str(serve_dir), **kw)
+
+                def log_message(self, format, *args):
+                    pass
+
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _QuietHandler)
+            port = httpd.server_address[1]
+            srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                base_url = f"http://127.0.0.1:{port}"
+
+                # 1. 소스 모드 차단 확인 (install_dir 무변경 + 복구 안내)
+                src_res = prepare_and_apply_update(
+                    {
+                        "latestVersion": "2.7.0",
+                        "downloadUrl": f"{base_url}/{zip_path.name}",
+                        "assetName": zip_path.name,
+                        "assetSha256": good_sha,
+                    },
+                    install_dir=install_dir,
+                    current_version="2.6.0",
+                    is_frozen=False,
+                    allow_local_http=True,
+                )
+                self.assertFalse(src_res["ok"])
+                self.assertEqual(src_res["errorCode"], "SOURCE_MODE_UNSUPPORTED")
+                self.assertTrue(src_res["recoveryGuide"])
+                self.assertEqual((install_dir / "LaptopTaskManager.exe").read_bytes(), b"OLD_EXE_V260")
+
+                # 2. SHA-256 불일치 시 즉시 중단 + 기존 버전 유지
+                bad_sha_res = prepare_and_apply_update(
+                    {
+                        "latestVersion": "2.7.0",
+                        "downloadUrl": f"{base_url}/{zip_path.name}",
+                        "assetName": zip_path.name,
+                        "assetSha256": "0" * 64,
+                    },
+                    install_dir=install_dir,
+                    current_version="2.6.0",
+                    current_pid=0,
+                    is_frozen=True,
+                    allow_local_http=True,
+                    staging_root=root / "staging_bad",
+                )
+                self.assertFalse(bad_sha_res["ok"])
+                self.assertEqual(bad_sha_res["errorCode"], "SHA256_MISMATCH")
+                self.assertTrue(bad_sha_res["recoveryGuide"])
+                self.assertEqual((install_dir / "LaptopTaskManager.exe").read_bytes(), b"OLD_EXE_V260")
+
+                # 3. 정상 자동 업데이트 (SHA256SUMS.txt 기반 검증 + 실제 apply_update.ps1 실행)
+                stages: list[str] = []
+                ok_res = prepare_and_apply_update(
+                    {
+                        "latestVersion": "2.7.0",
+                        "downloadUrl": f"{base_url}/{zip_path.name}",
+                        "assetName": zip_path.name,
+                        "assetSha256": "",
+                        "checksumUrl": f"{base_url}/SHA256SUMS.txt",
+                    },
+                    install_dir=install_dir,
+                    current_version="2.6.0",
+                    current_pid=0,
+                    is_frozen=True,
+                    on_progress=lambda p: stages.append(p["stage"]),
+                    allow_local_http=True,
+                    restart_after=False,
+                    launch_helper=True,
+                    staging_root=root / "staging_ok",
+                )
+                self.assertTrue(ok_res["ok"], msg=f"자동 업데이트 준비 실패: {ok_res}")
+                self.assertEqual(ok_res["sha256"], good_sha)
+                self.assertEqual(ok_res["sha256Source"], "checksum_asset")
+                for expected_stage in ("preparing", "downloading", "verifying", "extracting", "applying", "restarting"):
+                    self.assertIn(expected_stage, stages)
+
+                # PowerShell 교체 스크립트 완료 대기 (data/update_result.json 생성 확인)
+                result_file = install_dir / "data" / "update_result.json"
+                deadline = time.time() + 15.0
+                while time.time() < deadline and not result_file.is_file():
+                    time.sleep(0.15)
+                self.assertTrue(result_file.is_file(), msg="apply_update.ps1 결과 파일이 생성되지 않음")
+
+                # 파일 교체 및 config.json · data/ 보존 검증
+                self.assertEqual((install_dir / "LaptopTaskManager.exe").read_bytes(), b"NEW_EXE_V270_BINARY")
+                self.assertEqual((install_dir / "new_feature.txt").read_text(encoding="utf-8"), "hello v2.7.0")
+                self.assertFalse((install_dir / "old_only.txt").exists())
+                self.assertEqual((install_dir / "config.json").read_text(encoding="utf-8"), orig_cfg)
+                self.assertEqual((install_dir / "data" / "history.json").read_text(encoding="utf-8"), '[{"id":"keep-1"}]')
+
+                # DashboardAPI 시작 시 update_result.json 1회 소비 확인
+                api = DashboardAPI(
+                    history_path=install_dir / "data" / "history.json",
+                    config_path=install_dir / "config.json",
+                    app_dir=install_dir,
+                    data_dir=install_dir / "data",
+                )
+                upd = api.get_update_status()
+                self.assertIsNotNone(upd.get("lastUpdateResult"))
+                self.assertEqual(upd["lastUpdateResult"]["status"], "success")
+                self.assertEqual(upd["lastUpdateResult"]["toVersion"], "2.7.0")
+                self.assertFalse(result_file.exists())
+
+                # 4. 교체 중 오류 발생 시 기존 버전 자동 롤백 검증
+                from core.updater import build_apply_script
+
+                rollback_stage = root / "staging_rb"
+                bad_payload = rollback_stage / "payload"
+                bad_payload.mkdir(parents=True)
+                # LaptopTaskManager.exe가 없는 비정상 페이로드 → 교체 스크립트가 throw 후 롤백해야 함
+                (bad_payload / "broken.txt").write_text("broken", encoding="utf-8")
+                rb_script = rollback_stage / "apply_rb.ps1"
+                rb_script.write_text(
+                    build_apply_script(
+                        old_pid=0,
+                        install_dir=install_dir,
+                        payload_dir=bad_payload,
+                        staging_dir=rollback_stage,
+                        from_version="2.7.0",
+                        to_version="2.8.0",
+                        sha256="e" * 64,
+                        restart_after=False,
+                    ),
+                    encoding="utf-8-sig",
+                )
+                proc_rb = subprocess.run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(rb_script),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=20,
+                )
+                self.assertNotEqual(proc_rb.returncode, 0)
+                # 기존 v2.7.0 바이너리와 config.json·data/ 모두 그대로 복구됨
+                self.assertEqual((install_dir / "LaptopTaskManager.exe").read_bytes(), b"NEW_EXE_V270_BINARY")
+                self.assertEqual((install_dir / "config.json").read_text(encoding="utf-8"), orig_cfg)
+                self.assertEqual((install_dir / "data" / "history.json").read_text(encoding="utf-8"), '[{"id":"keep-1"}]')
+                self.assertTrue(result_file.is_file())
+                rb_json = json.loads(result_file.read_text(encoding="utf-8-sig"))
+                self.assertEqual(rb_json["status"], "failed")
+                self.assertTrue(rb_json["rolledBack"])
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

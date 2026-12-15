@@ -134,6 +134,8 @@ def main() -> int:
         has_msvcp = any(n.lower().endswith("/msvcp140.dll") for n in names)
 
     zip_sha256 = sha256_file(zip_path)
+    sha_file = zip_path.parent / "SHA256SUMS.txt"
+    sha_file.write_text(f"{zip_sha256}  {zip_path.name}\n", encoding="utf-8")
     print(
         f"ZIP_OK: file={zip_path.name} testzip={bad} files={file_cnt} "
         f"zip_mb={zip_path.stat().st_size / 1024 / 1024:.2f} "
@@ -152,6 +154,7 @@ def main() -> int:
         copy_dir.mkdir(parents=True, exist_ok=True)
         dst_zip = copy_dir / zip_path.name
         shutil.copy2(zip_path, dst_zip)
+        shutil.copy2(sha_file, copy_dir / sha_file.name)
         shutil.copy2(ROOT / "README.md", copy_dir / "README.md")
         dst_sha = sha256_file(dst_zip)
         print(f"COPY_OK: dst={dst_zip} sha256={dst_sha} match={dst_sha == zip_sha256}")

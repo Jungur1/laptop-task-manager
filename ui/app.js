@@ -41,6 +41,8 @@
     appVersion: "2.6.0",
     updateStatus: null,
     updateBannerDismissed: false,
+    updateInstallState: null,
+    lastUpdateToastShown: false,
     startupUpdateChecked: false,
     envCheck: null,
     onboardingStep: 0,
@@ -847,6 +849,22 @@
     state.appVersion = res.appVersion || state.appVersion;
     if (res.updateStatus) {
       state.updateStatus = res.updateStatus;
+      if (res.updateStatus.installState) {
+        state.updateInstallState = res.updateStatus.installState;
+      }
+      if (res.updateStatus.lastUpdateResult && !state.lastUpdateToastShown) {
+        state.lastUpdateToastShown = true;
+        const lr = res.updateStatus.lastUpdateResult;
+        if (lr.status === "success") {
+          showToast(`v${lr.toVersion || state.appVersion} 자동 업데이트가 완료되었습니다!`);
+        } else if (lr.status === "failed") {
+          showToast(`이전 업데이트 실패 (기존 버전 유지됨): ${lr.errorMessage || "교체 오류"}`, true);
+        }
+        const a = api();
+        if (a && a.clear_last_update_result) {
+          a.clear_last_update_result().catch(() => {});
+        }
+      }
     }
     state.envCheck = res.envCheck || state.envCheck;
     state.lastError = res.ok ? "" : (res.error || "요청함을 불러오지 못했습니다.");
@@ -1054,9 +1072,83 @@
 
   // ---------- GitHub Releases 앱 내 업데이트 확인 UI ----------
 
+  function updateStageLabel(stage) {
+    const labels = {
+      preparing: "업데이트 준비 중",
+      downloading: "새 버전 다운로드 중",
+      verifying: "SHA-256 무결성 검증 중",
+      extracting: "패키지 압축 해제 중",
+      applying: "교체 준비 중 (config.json·data/ 유지)",
+      restarting: "새 버전으로 재시작 중",
+      error: "업데이트 실패",
+    };
+    return labels[stage] || "업데이트 진행 중";
+  }
+
+  function renderUpdateProgress() {
+    const prog = state.updateInstallState;
+    const progressBox = $("updateProgressBox");
+    const recoveryBox = $("updateRecoveryBox");
+    const installBtn = $("updateDownloadBtn");
+    const bannerBtn = $("updateBannerDownloadBtn");
+    const cancelBtn = $("cancelUpdateModalBtn");
+    const closeBtn = $("closeUpdateModalBtn");
+    const active = Boolean(prog && prog.active);
+    const isErr = Boolean(prog && prog.stage === "error");
+
+    if (progressBox) {
+      const showProg = Boolean(prog && prog.stage && prog.stage !== "idle" && !isErr);
+      progressBox.hidden = !showProg;
+      if (showProg) {
+        const pct = Math.max(0, Math.min(100, Number(prog.percent || 0)));
+        if ($("updateProgressStage")) $("updateProgressStage").textContent = updateStageLabel(prog.stage);
+        if ($("updateProgressPct")) $("updateProgressPct").textContent = `${pct}%`;
+        if ($("updateProgressFill")) $("updateProgressFill").style.width = `${pct}%`;
+        if ($("updateProgressTrack")) $("updateProgressTrack").setAttribute("aria-valuenow", String(pct));
+        if ($("updateProgressMsg")) $("updateProgressMsg").textContent = prog.message || "";
+        const shaEl = $("updateProgressSha");
+        if (shaEl) {
+          if (prog.sha256) {
+            shaEl.hidden = false;
+            shaEl.textContent = prog.sha256Verified
+              ? `SHA-256 검증 통과: ${String(prog.sha256).slice(0, 16)}...`
+              : `SHA-256 확인 중: ${String(prog.sha256).slice(0, 16)}...`;
+          } else {
+            shaEl.hidden = true;
+          }
+        }
+      }
+    }
+
+    if (recoveryBox) {
+      recoveryBox.hidden = !isErr;
+      if (isErr) {
+        if ($("updateRecoveryError")) {
+          $("updateRecoveryError").textContent = prog.errorMessage || prog.message || "업데이트 중 오류가 발생했습니다.";
+        }
+        if ($("updateRecoveryGuide")) {
+          $("updateRecoveryGuide").textContent =
+            prog.recoveryGuide ||
+            "기존 버전과 설정(config.json)·데이터(data/)는 안전하게 유지되었습니다. 다시 시도하거나 수동 다운로드를 이용하세요.";
+        }
+      }
+    }
+
+    if (installBtn) {
+      installBtn.disabled = active;
+      installBtn.textContent = active ? `${updateStageLabel(prog.stage)}...` : "업데이트";
+    }
+    if (bannerBtn) {
+      bannerBtn.disabled = active;
+      bannerBtn.textContent = active ? "업데이트 중..." : "업데이트";
+    }
+    if (cancelBtn) cancelBtn.disabled = active;
+    if (closeBtn) closeBtn.disabled = active;
+  }
+
   function renderUpdateUI() {
     const info = state.updateStatus;
-    const curVer = (info && info.currentVersion) || state.appVersion || "2.5.0";
+    const curVer = (info && info.currentVersion) || state.appVersion || "2.7.0";
     const hasUpdate = Boolean(info && info.ok && info.hasUpdate && info.latestVersion);
     const checking = Boolean(info && info.checking);
 
@@ -1074,7 +1166,7 @@
       if (hasUpdate) {
         $("updateBannerTitle").textContent = `새 버전 v${info.latestVersion} 출시 (현재 v${curVer})`;
         const pub = info.publishedAt ? `게시일 ${info.publishedAt} · ` : "";
-        $("updateBannerMsg").textContent = `${pub}${info.releaseName || info.latestTag} — 상세에서 변경 사항과 수동 교체 순서를 확인하세요.`;
+        $("updateBannerMsg").textContent = `${pub}${info.releaseName || info.latestTag} — 업데이트 버튼을 눌러 SHA-256 검증 후 자동 교체·재시작할 수 있습니다.`;
       }
     }
 
@@ -1111,6 +1203,7 @@
         statusEl.textContent = `현재 버전 v${curVer}${when}`;
       }
     }
+    renderUpdateProgress();
   }
 
   function openUpdateModal() {
@@ -1125,15 +1218,100 @@
     $("updateModalReleaseName").textContent = info.releaseName || info.latestTag || `v${info.latestVersion}`;
     $("updateModalPublishedAt").textContent = info.publishedAt ? `게시일: ${info.publishedAt}` : "";
     $("updateModalNotes").textContent = info.releaseNotes || "릴리스 노트가 제공되지 않았습니다.";
-    if ($("updateDownloadBtn")) {
-      $("updateDownloadBtn").textContent = info.assetName ? `다운로드 (${info.assetName})` : "다운로드";
-    }
     $("updateModal").hidden = false;
+    renderUpdateProgress();
   }
 
   function closeUpdateModal() {
+    if (state.updateInstallState && state.updateInstallState.active) {
+      return;
+    }
     if ($("updateModal")) $("updateModal").hidden = true;
   }
+
+  async function executeAutoUpdateNow() {
+    const a = api();
+    if (!a || !a.start_auto_update) {
+      const info = state.updateStatus;
+      openUpdateDownloadUrl(info ? info.downloadUrl || info.releaseUrl : "");
+      return;
+    }
+    const info = state.updateStatus;
+    if (!info || !info.hasUpdate) {
+      showToast("적용할 새 버전 정보가 없습니다.", true);
+      return;
+    }
+    if ($("updateModal") && $("updateModal").hidden) {
+      openUpdateModal();
+    }
+    state.updateInstallState = {
+      active: true,
+      stage: "preparing",
+      percent: 1,
+      message: `v${info.latestVersion} 자동 업데이트를 시작합니다...`,
+      fromVersion: info.currentVersion || state.appVersion,
+      toVersion: info.latestVersion,
+    };
+    renderUpdateProgress();
+    const res = await runSafeAction("자동 업데이트", (apiObj) => apiObj.start_auto_update());
+    if (!res) {
+      state.updateInstallState = {
+        active: false,
+        stage: "error",
+        percent: 0,
+        errorMessage: "자동 업데이트 요청 중 통신 오류가 발생했습니다.",
+      };
+      renderUpdateProgress();
+      return;
+    }
+    if (res.installState) {
+      state.updateInstallState = res.installState;
+    }
+    if (!res.ok) {
+      state.updateInstallState = Object.assign({}, state.updateInstallState || {}, {
+        active: false,
+        stage: "error",
+        errorMessage: res.message || "자동 업데이트를 시작하지 못했습니다.",
+      });
+      showToast(res.message || "자동 업데이트를 시작하지 못했습니다.", true);
+    }
+    renderUpdateProgress();
+  }
+
+  function handleStartAutoUpdate() {
+    if (state.updateInstallState && state.updateInstallState.active) return;
+    const runningCli = Number((state.cliStatus && state.cliStatus.runningCount) || 0);
+    if (runningCli > 0) {
+      askConfirm(
+        `현재 백그라운드에서 실행 중인 CLI 작업이 ${runningCli}건 있습니다.\n` +
+          "자동 업데이트를 진행하면 교체 후 재시작 시 실행 중인 CLI 작업이 종료됩니다.\n\n" +
+          "그래도 업데이트를 시작하시겠습니까?",
+        () => executeAutoUpdateNow(),
+        {
+          title: "실행 중인 CLI 작업 확인",
+          okText: "업데이트 시작",
+        }
+      );
+      return;
+    }
+    executeAutoUpdateNow();
+  }
+
+  window.__onUpdateProgress = async () => {
+    const a = api();
+    if (!a || !a.get_update_install_state) return;
+    try {
+      const prog = await a.get_update_install_state();
+      const prevStage = state.updateInstallState ? state.updateInstallState.stage : "";
+      state.updateInstallState = prog;
+      renderUpdateProgress();
+      if (prog && prog.stage === "error" && prevStage !== "error") {
+        showToast(`업데이트 실패 (기존 버전 유지됨): ${prog.errorMessage || prog.message || "오류"}`, true);
+      }
+    } catch (_err) {
+      // ignore transient eval errors during restart
+    }
+  };
 
   async function triggerUpdateCheck(manual = false) {
     const a = api();
@@ -1762,10 +1940,7 @@
       $("updateBannerDetailBtn").addEventListener("click", openUpdateModal);
     }
     if ($("updateBannerDownloadBtn")) {
-      $("updateBannerDownloadBtn").addEventListener("click", () => {
-        const info = state.updateStatus;
-        openUpdateDownloadUrl(info ? info.downloadUrl || info.releaseUrl : "");
-      });
+      $("updateBannerDownloadBtn").addEventListener("click", handleStartAutoUpdate);
     }
     if ($("updateBannerDismissBtn")) {
       $("updateBannerDismissBtn").addEventListener("click", () => {
@@ -1789,7 +1964,19 @@
       $("cancelUpdateModalBtn").addEventListener("click", closeUpdateModal);
     }
     if ($("updateDownloadBtn")) {
-      $("updateDownloadBtn").addEventListener("click", () => {
+      $("updateDownloadBtn").addEventListener("click", handleStartAutoUpdate);
+    }
+    if ($("updateRetryBtn")) {
+      $("updateRetryBtn").addEventListener("click", handleStartAutoUpdate);
+    }
+    if ($("updateManualDownloadBtn")) {
+      $("updateManualDownloadBtn").addEventListener("click", () => {
+        const info = state.updateStatus;
+        openUpdateDownloadUrl(info ? info.downloadUrl || info.releaseUrl : "");
+      });
+    }
+    if ($("updateManualFallbackBtn")) {
+      $("updateManualFallbackBtn").addEventListener("click", () => {
         const info = state.updateStatus;
         openUpdateDownloadUrl(info ? info.downloadUrl || info.releaseUrl : "");
       });

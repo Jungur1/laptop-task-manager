@@ -1,4 +1,4 @@
-# 노트북 작업 관리 (Laptop Task Manager) v2.6.0
+# 노트북 작업 관리 (Laptop Task Manager) v2.7.0
 
 **Apple Liquid Glass Edition · 하이브리드(GUI + CLI) 노트북 작업 현황판**
 
@@ -29,7 +29,7 @@
 
 ## 설치 및 실행 방법 (노트북)
 
-1. `laptop-task-manager-v2.6.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
+1. `laptop-task-manager-v2.7.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
    - 작업 표시줄에 고정한 뒤 경로가 바뀌지 않도록 영구 폴더에 두는 것을 권장합니다.
 2. 폴더 안의 **`LaptopTaskManager.exe`**를 더블클릭해 실행합니다.
    - 순수 네이티브 Win32 + Windows 11 기본 내장 Edge WebView2(`webview.dll` + `WebView2Loader.dll` 내장)를 직접 사용하므로 Python, `.NET Framework`, `pythonnet` 등 별도 런타임 설치가 전혀 필요 없습니다.
