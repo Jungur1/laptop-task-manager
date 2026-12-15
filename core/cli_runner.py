@@ -45,6 +45,13 @@ CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
 RESUME_SUPPORTED_CLIS = {"agy", "claude-code", "codex"}
 
 
+def is_valid_session_uuid(value: Optional[str]) -> bool:
+    """세션 ID가 엄격한 UUID 형식인지 검증한다(명령줄 인자 주입 방지)."""
+    if not value or not isinstance(value, str):
+        return False
+    return bool(_UUID_RE.match(value.strip()))
+
+
 def _strip_ansi(text: str) -> str:
     """터미널 ANSI 색상·커서 제어 시퀀스를 제거해 앱 로그에 깔끔하게 표시한다."""
     if not text:
@@ -202,14 +209,6 @@ if (-not (Test-Path -LiteralPath $PromptFile -PathType Leaf)) {
 $utf8Reader = New-Object System.Text.UTF8Encoding($false)
 $promptText = [System.IO.File]::ReadAllText($PromptFile, $utf8Reader)
 
-$ext = [System.IO.Path]::GetExtension($CliPath).ToLowerInvariant()
-$useFileRef = ($ext -eq ".cmd" -or $ext -eq ".bat" -or $promptText.Length -gt 8000)
-if ($useFileRef) {
-    $argPrompt = "Read the UTF-8 Korean instruction file at $PromptFile and follow every requirement."
-} else {
-    $argPrompt = $promptText
-}
-
 $addVault = $false
 if ($VaultDir -and (Test-Path -LiteralPath $VaultDir -PathType Container)) {
     try {
@@ -221,22 +220,24 @@ if ($VaultDir -and (Test-Path -LiteralPath $VaultDir -PathType Container)) {
     } catch {}
 }
 
+# 보안: 요청 본문을 명령줄 인자로 넘기지 않고 UTF-8 표준입력(stdin)으로만 전달한다.
+# Windows PowerShell 5.1의 네이티브 인자 따옴표 미이스케이프로 인한 옵션 주입을 원천 차단한다.
 $exitCode = 0
 try {
     if ($CliKind -eq "agy") {
         if ($addVault) {
-            & $CliPath --add-dir $VaultDir -p $argPrompt 2>&1 | ForEach-Object { "$_" }
+            $promptText | & $CliPath --add-dir $VaultDir -p 2>&1 | ForEach-Object { "$_" }
         } else {
-            & $CliPath -p $argPrompt 2>&1 | ForEach-Object { "$_" }
+            $promptText | & $CliPath -p 2>&1 | ForEach-Object { "$_" }
         }
     } elseif ($CliKind -eq "claude-code") {
         if ($addVault) {
-            & $CliPath --add-dir $VaultDir -p $argPrompt 2>&1 | ForEach-Object { "$_" }
+            $promptText | & $CliPath --add-dir $VaultDir -p 2>&1 | ForEach-Object { "$_" }
         } else {
-            & $CliPath -p $argPrompt 2>&1 | ForEach-Object { "$_" }
+            $promptText | & $CliPath -p 2>&1 | ForEach-Object { "$_" }
         }
     } elseif ($CliKind -eq "codex") {
-        & $CliPath exec $argPrompt 2>&1 | ForEach-Object { "$_" }
+        $promptText | & $CliPath exec - 2>&1 | ForEach-Object { "$_" }
     } else {
         Write-Output "[오류] 지원하지 않는 CLI 종류입니다: $CliKind"
         exit 3
@@ -812,6 +813,9 @@ def build_resume_command(
     exe = find_cli_executable(cli_id, which_fn=which_fn)
     if not exe:
         return "", "", resolved_wd
+
+    safe_sid: Optional[str] = session_id.strip() if (session_id and is_valid_session_uuid(session_id)) else None
+    session_id = safe_sid
 
     q_exe = _ps_quote(exe)
     header_title = f"[{cli_label}] {req_name}"
@@ -1389,8 +1393,18 @@ class CliProcessManager:
             rec_started = existing.started_dt if existing else None
             rec_hint = existing.prompt_file_hint if existing else ""
 
+        raw_sid = (session_id or "").strip()
+        if raw_sid and not is_valid_session_uuid(raw_sid):
+            self._on_log(f"[세션 이어받기 차단] 유효하지 않은 세션 ID 형식 거부: {req_name}")
+            return {
+                "ok": False,
+                "errorCode": "INVALID_SESSION_ID",
+                "message": "세션 ID 형식이 올바르지 않습니다. UUID 형식(8-4-4-4-12)만 허용됩니다.",
+            }
+
         resolved_wd = rec_wd if (rec_wd and rec_wd.is_dir()) else work_dir
-        resolved_sid = (session_id or "").strip() or (rec_sid or "")
+        valid_rec_sid = rec_sid.strip() if (rec_sid and is_valid_session_uuid(rec_sid)) else ""
+        resolved_sid = raw_sid or valid_rec_sid
         if not resolved_sid:
             found_sid, matched_wd = resolve_cli_session_id(
                 cli_id=target.cli_id,

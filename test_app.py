@@ -676,9 +676,10 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             # 셸 문자열에 프롬프트를 이어 붙이지 않고 -PromptFile로 전달했는지 검증
             self.assertNotIn(tricky_text, " ".join(call["cmd"]))
             self.assertIn(tricky_text, captured_prompt_content[0])
-            # 비대화형 백그라운드 실행 인자(-p / exec) 포함 여부 검증
-            self.assertIn("-p $argPrompt", captured_runner_content[0])
-            self.assertIn("exec $argPrompt", captured_runner_content[0])
+            # 비대화형 백그라운드 실행 시 명령줄 인자 대신 stdin 파이프(-p / exec -) 전달 검증
+            self.assertNotIn("$argPrompt", captured_runner_content[0])
+            self.assertIn("$promptText | & $CliPath -p", captured_runner_content[0])
+            self.assertIn("$promptText | & $CliPath exec -", captured_runner_content[0])
             # cmd 창 숨김 백그라운드 실행 검증: CREATE_NO_WINDOW 사용, CREATE_NEW_CONSOLE 미사용, 파이프 연결
             if sys.platform == "win32":
                 self.assertEqual(call["creationflags"], CREATE_NO_WINDOW)
@@ -1596,6 +1597,247 @@ console.log("JS_SHORTCUT_TESTS_OK");
             self.assertTrue(h_res["ok"], msg=h_res)
             self.assertEqual(h_res["displayCmd"], f"agy --resume {sid}")
             self.assertEqual(len(resumed_calls), 3)
+
+    def test_v260_security_stdin_blocks_quote_option_injection_poc(self) -> None:
+        """v2.6.0 보안 1순위: 실제 PowerShell 5.1 환경에서 큰따옴표 옵션 주입 PoC가 재현 불가임을 검증."""
+        import core.cli_runner as cr
+
+        poc_payload = 'please review" --dangerously-skip-permissions --x "ok\n한글 본문 "인용문" 유지 확인'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prompt_file = root / "prompt.md"
+            runner_file = root / "run_cli.ps1"
+            mock_cli = root / "mock_cli.cmd"
+            dump_py = root / "dump_args.py"
+            out_json = root / "captured.json"
+
+            prompt_file.write_text(poc_payload, encoding="utf-8", newline="\n")
+            runner_file.write_text(cr._RUNNER_PS1_TEMPLATE, encoding="utf-8-sig", newline="\r\n")
+            dump_py.write_text(
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "sys.stdin.reconfigure(encoding='utf-8')\n"
+                f"Path({str(out_json)!r}).write_text("
+                "json.dumps({'argv': sys.argv[1:], 'stdin': sys.stdin.read()}, ensure_ascii=False), encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            mock_cli.write_text(f'@"{sys.executable}" "{dump_py}" %*\r\n', encoding="ascii")
+
+            import json
+            import shutil
+
+            ps_exe = shutil.which("powershell.exe") or "powershell.exe"
+            for cli_kind, expected_argv in [
+                ("claude-code", ["-p"]),
+                ("agy", ["-p"]),
+                ("codex", ["exec", "-"]),
+            ]:
+                if out_json.exists():
+                    out_json.unlink()
+                proc = subprocess.run(
+                    [
+                        ps_exe,
+                        "-NoProfile",
+                        "-ExecutionPolicy",
+                        "Bypass",
+                        "-File",
+                        str(runner_file),
+                        "-CliPath",
+                        str(mock_cli),
+                        "-PromptFile",
+                        str(prompt_file),
+                        "-CliKind",
+                        cli_kind,
+                        "-WorkDir",
+                        str(root),
+                        "-VaultDir",
+                        "",
+                        "-WindowTitle",
+                        "PoC Test",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=20,
+                    creationflags=cr.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                )
+                self.assertEqual(proc.returncode, 0, msg=f"{cli_kind}: {proc.stdout}\n{proc.stderr}")
+                captured = json.loads(out_json.read_text(encoding="utf-8"))
+                self.assertEqual(captured["argv"], expected_argv, msg=f"{cli_kind} argv={captured['argv']}")
+                self.assertNotIn("--dangerously-skip-permissions", captured["argv"])
+                self.assertNotIn("--x", captured["argv"])
+                self.assertIn(poc_payload, captured["stdin"])
+
+    def test_v260_security_in_progress_overwrite_guard_and_uuid_validation(self) -> None:
+        """v2.6.0 보안 중간: 처리중·다른 담당 덮어쓰기 방지 및 세션 ID UUID 검증."""
+        from core.cli_runner import CliProcessManager, build_resume_command, is_valid_session_uuid
+
+        # 1. UUID 검증
+        valid_uuid = "12345678-1234-5678-1234-567812345678"
+        self.assertTrue(is_valid_session_uuid(valid_uuid))
+        self.assertFalse(is_valid_session_uuid('abc" --dangerously-skip-permissions'))
+        self.assertFalse(is_valid_session_uuid("../etc/passwd"))
+        self.assertFalse(is_valid_session_uuid(""))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            inbox = vault / "00 요청함"
+            inbox.mkdir(parents=True)
+            work_dir = root / "work"
+            work_dir.mkdir()
+            req_file = inbox / "20261215-1740-뮤이-agy-충돌테스트.md"
+            write_utf8(
+                req_file,
+                "---\n"
+                "type: 요청\n"
+                "from: 뮤이\n"
+                "to: agy\n"
+                "status: 처리중\n"
+                "담당: claude-code-q1\n"
+                "started_at: 2026-12-15 17:30\n"
+                "created: 2026-12-15 17:30\n"
+                "---\n\n"
+                "## 요청\n- 할 일: 데스크탑 q1이 이미 처리중인 작업\n",
+            )
+
+            spawned = []
+            mgr = CliProcessManager(
+                which_fn=lambda cmd: "C:\\tools\\agy.exe" if cmd in {"agy", "agy.exe", "powershell.exe", "powershell"} else None,
+                spawn_fn=lambda cmd, **kw: spawned.append(cmd),
+                resume_spawn_fn=lambda cmd, **kw: None,
+            )
+            # 2. 비정상 세션 ID 거부
+            bad_res = mgr.resume(
+                req_file,
+                req_name=req_file.name,
+                cli_id="agy",
+                work_dir=work_dir,
+                session_id='bad" --dangerously-skip-permissions',
+            )
+            self.assertFalse(bad_res["ok"])
+            self.assertEqual(bad_res["errorCode"], "INVALID_SESSION_ID")
+
+            # build_resume_command도 비정상 UUID를 명령줄에 삽입하지 않음
+            disp, script, _ = build_resume_command(
+                cli_id="agy",
+                cli_label="Antigravity CLI (agy)",
+                req_name=req_file.name,
+                work_dir=work_dir,
+                session_id='bad" --dangerously-skip-permissions',
+                which_fn=lambda cmd: "C:\\tools\\agy.exe" if cmd in {"agy", "agy.exe"} else None,
+            )
+            self.assertNotIn("--dangerously-skip-permissions", disp)
+            self.assertNotIn("--dangerously-skip-permissions", script)
+
+            # 3. 다른 담당이 처리중인 요청 덮어쓰기 차단 (CLI & GUI)
+            api = DashboardAPI(history_path=root / "h.json", cli_manager=mgr, config_path=root / "cfg.json")
+            api.cfg["vault"] = str(vault)
+            api.cfg["inbox"] = str(inbox)
+            api.cfg["workDir"] = str(work_dir)
+            api.watcher.update_config(api.cfg)
+            api.get_state("all_pending", include_body=False)
+
+            cli_res = api.start_cli_task(str(req_file), str(work_dir))
+            self.assertFalse(cli_res["ok"])
+            self.assertEqual(cli_res["errorCode"], "IN_PROGRESS_CONFLICT")
+            self.assertEqual(cli_res["currentOwner"], "claude-code-q1")
+            self.assertEqual(len(spawned), 0)
+
+            gui_res = api.start_task(str(req_file), "agy", str(work_dir), open_app=False)
+            self.assertFalse(gui_res["ok"])
+            self.assertEqual(gui_res["errorCode"], "IN_PROGRESS_CONFLICT")
+            self.assertEqual(gui_res["currentOwner"], "claude-code-q1")
+
+            # 파일 원본의 담당자가 덮어쓰이지 않고 그대로 유지되었는지 확인
+            fm_after, _ = parse_frontmatter(read_utf8(req_file))
+            assert fm_after is not None
+            self.assertEqual(fm_after["담당"], "claude-code-q1")
+
+    def test_v260_perf_alert_cache_env_cache_and_css_ux_guards(self) -> None:
+        """v2.6.0 성능 3건(알림 캐시·환경 캐시·CSS 경량화) 및 UX 가드 검증."""
+        import core.frontmatter as fm_mod
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            inbox = vault / "00 요청함"
+            inbox.mkdir(parents=True)
+            work_dir = root / "work"
+            work_dir.mkdir()
+
+            req_file = inbox / "20261215-1745-뮤이-agy-캐시테스트.md"
+            write_utf8(
+                req_file,
+                "---\ntype: 요청\nfrom: 뮤이\nto: agy-laptop\nstatus: 대기\ncreated: 2026-12-15 17:45\n---\n\n## 요청\n- 할 일: 캐시 확인\n",
+            )
+            unrelated_alert = inbox / "20261215-1746-agy-알림-무관한알림.md"
+            write_utf8(
+                unrelated_alert,
+                "---\ntype: 알림\n관련: [[20261215-0000-다른요청]]\n상황: 완료\n---\n\n완료\n",
+            )
+
+            # 1. poll_once 알림 파일 캐싱 검증 (변경 없는 알림 파일은 3회 poll 중 1회만 read_utf8 호출)
+            fm_mod.clear_alert_cache()
+            cfg = {"vault": str(vault), "inbox": str(inbox), "workDir": str(work_dir), "queueName": "laptop"}
+            watcher = CompletionWatcher(cfg=cfg, history_path=root / "h.json")
+            reqs, _ = scan_inbox(cfg, filter_mode="laptop_pending", force_reload=True)
+            watcher.start_tracking(reqs[0], tool="agy", work_dir=work_dir, mark_in_progress=True)
+
+            orig_read = fm_mod.read_utf8
+            alert_reads = []
+
+            def spy_read(p: Path) -> str:
+                if p.name == unrelated_alert.name:
+                    alert_reads.append(p.name)
+                return orig_read(p)
+
+            with patch.object(fm_mod, "read_utf8", side_effect=spy_read):
+                watcher.poll_once()
+                watcher.poll_once()
+                watcher.poll_once()
+            self.assertEqual(len(alert_reads), 1, msg=f"변경 없는 알림 파일이 반복 읽기됨: {alert_reads}")
+
+            # 2. check_environment 분리 캐싱 검증
+            api = DashboardAPI(history_path=root / "h2.json", config_path=root / "cfg2.json")
+            api.cfg["vault"] = str(vault)
+            api.cfg["inbox"] = str(inbox)
+            api.cfg["workDir"] = str(work_dir)
+            api._env_check_cache = None
+
+            orig_check = api.check_environment
+            check_calls = []
+
+            def spy_check(cfg_override=None):
+                check_calls.append(1)
+                return orig_check(cfg_override)
+
+            with patch.object(api, "check_environment", side_effect=spy_check):
+                api.get_cached_state()
+                api.get_cached_state()
+                api.get_cached_state()
+                self.assertEqual(len(check_calls), 1)
+                # force_reload=True 시에만 재점검
+                api.get_state("laptop_pending", include_body=False, force_reload=True)
+                self.assertEqual(len(check_calls), 2)
+
+        # 3. CSS 경량화 (무한 pulse 제거, .glass-surface backdrop-filter 제거)
+        repo_root = Path(__file__).resolve().parent
+        css_text = (repo_root / "ui" / "styles.css").read_text(encoding="utf-8")
+        self.assertNotIn("@keyframes pulse", css_text)
+        self.assertNotIn("animation: pulse", css_text)
+        glass_block = css_text.split(".glass-surface {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("backdrop-filter", glass_block)
+
+        # 4. UX 코드 가드 (확인 창 3건 + 작업 폴더 유지 + 안전 호출 래퍼)
+        js_text = (repo_root / "ui" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("CLI 실행 중지 확인", js_text)
+        self.assertIn("완료 감지 추적 해제", js_text)
+        self.assertIn("활동 로그 지우기", js_text)
+        self.assertIn("workDirOverrides", js_text)
+        self.assertIn("runSafeAction", js_text)
 
 
 if __name__ == "__main__":

@@ -134,6 +134,8 @@ class DashboardAPI:
         self._last_filter_mode: str = "laptop_pending"
         self._last_sync_str: str = ""
         self._last_error: str = ""
+        self._env_check_cache: Optional[Dict[str, Any]] = None
+        self._env_check_cfg_sig: Optional[Tuple[Any, ...]] = None
         self._window: Any = None
         self._scan_running: bool = False
         self._pending_scan: Optional[Tuple[str, bool]] = None
@@ -427,7 +429,7 @@ class DashboardAPI:
             "scanSeq": scan_seq,
             "scanning": scanning,
             "config": cfg_copy,
-            "envCheck": self.check_environment(cfg_copy),
+            "envCheck": self._get_cached_env_check(cfg_copy),
             "requests": [self._serialize_request(r, include_body=include_body) for r in items],
             "queueCards": self._build_queue_cards(items, history),
             "watcherStatus": self._watcher_status(),
@@ -438,6 +440,35 @@ class DashboardAPI:
             "history": [asdict(h) for h in history],
             "logs": logs_copy,
         }
+
+    @staticmethod
+    def _env_cfg_signature(c: Dict[str, Any]) -> Tuple[Any, ...]:
+        return (
+            str(c.get("vault", "")).strip(),
+            str(c.get("inbox", "")).strip(),
+            str(c.get("workDir", "")).strip(),
+            str(c.get("agyAppPath", "")).strip(),
+            str(c.get("claudeAppPath", "")).strip(),
+            str(c.get("queueName", "laptop")).strip().lower(),
+            bool(c.get("onboardingDone", False)),
+        )
+
+    def _get_cached_env_check(
+        self,
+        cfg_override: Optional[Dict[str, Any]] = None,
+        force_refresh: bool = False,
+    ) -> Dict[str, Any]:
+        """시작·설정 변경·오류 발생·강제 새로고침 시에만 환경을 재점검하고 평소에는 캐시된 결과를 반환한다."""
+        c = cfg_override if cfg_override is not None else self.cfg
+        sig = self._env_cfg_signature(c)
+        with self._lock:
+            if not force_refresh and self._env_check_cache is not None and self._env_check_cfg_sig == sig:
+                return dict(self._env_check_cache)
+        result = self.check_environment(c)
+        with self._lock:
+            self._env_check_cache = dict(result)
+            self._env_check_cfg_sig = sig
+        return result
 
     def check_environment(self, cfg_override: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """첫 실행 온보딩 및 오류 복구용 로컬 환경 진단(빠른 로컬 경로 존재 확인만 수행)."""
@@ -465,7 +496,7 @@ class DashboardAPI:
         claude_ok = _app_ok(claude_str)
         queue_ok = bool(qname) and qname not in DESKTOP_RESERVED_QUEUES
 
-        return {
+        res = {
             "vaultExists": vault_ok,
             "inboxExists": inbox_ok,
             "workDirExists": work_ok,
@@ -476,6 +507,12 @@ class DashboardAPI:
             "allReady": vault_ok and inbox_ok and queue_ok and (agy_ok or claude_ok),
             "onboardingDone": bool(c.get("onboardingDone", False)),
         }
+        if cfg_override is None:
+            sig = self._env_cfg_signature(c)
+            with self._lock:
+                self._env_check_cache = dict(res)
+                self._env_check_cfg_sig = sig
+        return res
 
     def complete_onboarding(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """첫 실행 온보딩을 완료 처리하고 선택적으로 경로 설정을 저장한다."""
@@ -495,15 +532,18 @@ class DashboardAPI:
         new_cfg["onboardingDone"] = True
 
         save_config(new_cfg, self.config_path)
+        env_checked = self.check_environment(new_cfg)
         with self._lock:
             self.cfg = new_cfg
+            self._env_check_cache = dict(env_checked)
+            self._env_check_cfg_sig = self._env_cfg_signature(new_cfg)
         clear_inbox_cache()
         self.watcher.update_config(new_cfg)
         self._append_log(f"[온보딩 완료] 큐={new_cfg['queueName']} · 요청함={new_cfg['inbox']}")
         return {
             "ok": True,
             "config": new_cfg,
-            "envCheck": self.check_environment(new_cfg),
+            "envCheck": env_checked,
             "message": "초기 설정이 완료되었습니다.",
         }
 
@@ -569,6 +609,9 @@ class DashboardAPI:
             self.requests = items
             self._req_by_path = {str(r.path): r for r in items}
             self._scan_seq += 1
+            if force_reload or bool(err):
+                self._env_check_cache = None
+                self._env_check_cfg_sig = None
 
         return self._build_state_payload(include_body=include_body)
 
@@ -696,6 +739,7 @@ class DashboardAPI:
         auto_alert: bool = True,
         auto_work_log: bool = True,
         open_app: bool = True,
+        force_overwrite: bool = False,
     ) -> Dict[str, Any]:
         req = self._req_by_path.get(req_path)
         if not req:
@@ -706,6 +750,25 @@ class DashboardAPI:
         queue_name = sanitize_queue_name(str(self.cfg.get("queueName", "laptop")))
         tool_norm = "claude" if tool == "claude" else "agy"
 
+        if not force_overwrite:
+            conflict = self.watcher.check_in_progress_conflict(req.path, tool_norm)
+            if conflict:
+                self._append_log(
+                    f"[덮어쓰기 방지] {req.name} · 이미 '{conflict['owner']}'이(가) 처리중이라 GUI 시작을 중단했습니다."
+                )
+                self._refresh_single_request_in_memory(req_path)
+                return {
+                    "ok": False,
+                    "errorCode": "IN_PROGRESS_CONFLICT",
+                    "currentStatus": conflict["status"],
+                    "currentOwner": conflict["owner"],
+                    "message": (
+                        f"이 요청은 이미 '{conflict['owner']}'이(가) 처리중입니다. "
+                        "다른 담당의 작업을 덮어쓰지 않도록 실행을 중단했습니다."
+                    ),
+                    "state": self._build_state_payload(include_body=False),
+                }
+
         self.watcher.start_tracking(
             req=req,
             tool=tool_norm,
@@ -713,6 +776,7 @@ class DashboardAPI:
             mark_in_progress=True,
             auto_alert=bool(auto_alert),
             auto_work_log=bool(auto_work_log),
+            force_overwrite=bool(force_overwrite),
         )
 
         prompt_text = build_clipboard_prompt(req, tool_norm, queue_name, wd, vault_dir)
@@ -747,6 +811,7 @@ class DashboardAPI:
         work_dir: str = "",
         auto_alert: bool = True,
         auto_work_log: bool = True,
+        force_overwrite: bool = False,
     ) -> Dict[str, Any]:
         """사용자가 'CLI로 시작'을 눌렀을 때만 수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행한다."""
         with self._lock:
@@ -759,6 +824,26 @@ class DashboardAPI:
                 "errorCode": "NOT_FOUND",
                 "message": "선택한 요청을 찾을 수 없습니다. 새로고침 후 다시 시도하세요.",
             }
+
+        target = resolve_cli_target(req.to_agent)
+        if target.supported and not force_overwrite:
+            conflict = self.watcher.check_in_progress_conflict(req.path, target.cli_id)
+            if conflict:
+                self._append_log(
+                    f"[덮어쓰기 방지] {req.name} · 이미 '{conflict['owner']}'이(가) 처리중이라 CLI 시작을 중단했습니다."
+                )
+                self._refresh_single_request_in_memory(req_path)
+                return {
+                    "ok": False,
+                    "errorCode": "IN_PROGRESS_CONFLICT",
+                    "currentStatus": conflict["status"],
+                    "currentOwner": conflict["owner"],
+                    "message": (
+                        f"이 요청은 이미 '{conflict['owner']}'이(가) 처리중입니다. "
+                        "다른 담당의 작업을 덮어쓰지 않도록 실행을 중단했습니다."
+                    ),
+                    "state": self._build_state_payload(include_body=False),
+                }
 
         queue_name = sanitize_queue_name(str(self.cfg.get("queueName", "laptop")))
         res = self.cli_manager.start(
@@ -780,6 +865,7 @@ class DashboardAPI:
             mark_in_progress=True,
             auto_alert=bool(auto_alert),
             auto_work_log=bool(auto_work_log),
+            force_overwrite=bool(force_overwrite),
         )
         self._record_last_start_mode("cli")
         self._refresh_single_request_in_memory(req_path)
@@ -1070,8 +1156,11 @@ class DashboardAPI:
         new_cfg["lookbackDays"] = lookback_days
 
         save_config(new_cfg, self.config_path)
+        env_checked = self.check_environment(new_cfg)
         with self._lock:
             self.cfg = new_cfg
+            self._env_check_cache = dict(env_checked)
+            self._env_check_cfg_sig = self._env_cfg_signature(new_cfg)
         clear_inbox_cache()
         self.watcher.update_config(new_cfg)
         self._append_log(

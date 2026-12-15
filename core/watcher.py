@@ -29,6 +29,7 @@ from .frontmatter import (
     has_result_section,
     list_recent_alert_files,
     parse_frontmatter,
+    read_alert_text_cached,
     read_utf8,
     set_frontmatter_values,
     write_utf8,
@@ -91,6 +92,27 @@ class CompletionWatcher:
             return True
         return False
 
+    def check_in_progress_conflict(self, req_path: Path, tool: str) -> Optional[Dict[str, str]]:
+        """쓰기 직전 디스크에서 요청 파일을 다시 읽어 처리중·다른 담당 충돌 여부를 점검한다."""
+        queue_name = sanitize_queue_name(str(self.cfg.get("queueName", "laptop")))
+        expected_owner = f"{tool}-{queue_name}"
+        try:
+            raw_text = read_utf8(req_path)
+            fm, _ = parse_frontmatter(raw_text)
+        except Exception:
+            return None
+        if not fm:
+            return None
+        cur_status = (fm.get("status") or "").strip()
+        cur_owner = (fm.get("담당") or "").strip()
+        if cur_status == "처리중" and cur_owner.lower() != expected_owner.lower():
+            return {
+                "status": cur_status,
+                "owner": cur_owner or "(미지정)",
+                "expectedOwner": expected_owner,
+            }
+        return None
+
     def start_tracking(
         self,
         req: InboxRequest,
@@ -99,6 +121,7 @@ class CompletionWatcher:
         mark_in_progress: bool = True,
         auto_alert: bool = True,
         auto_work_log: bool = True,
+        force_overwrite: bool = False,
     ) -> TrackedTask:
         """선택한 요청을 완료 자동 감지 대상에 등록한다."""
         queue_name = sanitize_queue_name(str(self.cfg.get("queueName", "laptop")))
@@ -121,7 +144,12 @@ class CompletionWatcher:
 
             if mark_in_progress:
                 cur_status = (fm_before or {}).get("status", "").strip()
-                if cur_status not in TERMINAL_STATUSES:
+                cur_owner = (fm_before or {}).get("담당", "").strip()
+                if cur_status == "처리중" and cur_owner.lower() != owner_tag.lower() and not force_overwrite:
+                    self.on_log(
+                        f"[덮어쓰기 방지] {req.name} · 이미 '{cur_owner or '다른 담당'}'이(가) 처리중이라 상태를 유지합니다.\n"
+                    )
+                elif cur_status not in TERMINAL_STATUSES:
                     updated = set_frontmatter_values(
                         raw_text,
                         {
@@ -281,7 +309,7 @@ class CompletionWatcher:
                 )
                 if existing_alert:
                     try:
-                        alert_fm, _ = parse_frontmatter(read_utf8(existing_alert))
+                        alert_fm, _ = parse_frontmatter(read_alert_text_cached(existing_alert))
                         sit = ((alert_fm or {}).get("상황") or "완료").strip()
                         detected_status = sit if sit in TERMINAL_STATUSES else "완료"
                     except Exception:

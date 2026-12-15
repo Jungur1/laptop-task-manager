@@ -22,6 +22,9 @@
     searchQuery: "",
     listLimit: LIST_PAGE_SIZE,
     selectedReqPath: null,
+    lastRenderedReqPath: null,
+    workDirOverrides: new Map(),
+    toolOverrides: new Map(),
     selectedTool: "agy",
     selectedHistoryIdx: 0,
     watchTimer: null,
@@ -35,7 +38,7 @@
     lastLogSig: "",
     lastHistorySig: "",
     lastError: "",
-    appVersion: "2.5.0",
+    appVersion: "2.6.0",
     updateStatus: null,
     updateBannerDismissed: false,
     startupUpdateChecked: false,
@@ -63,15 +66,34 @@
   function showToast(message, isError = false) {
     const box = $("toastContainer");
     if (!box) return;
+    while (box.children.length >= 4) {
+      box.firstElementChild.remove();
+    }
     const el = document.createElement("div");
     el.className = "toast" + (isError ? " error" : "");
     el.textContent = message;
     box.appendChild(el);
+    const durationMs = isError ? 6000 : 3000;
     setTimeout(() => {
       el.style.opacity = "0";
       el.style.transition = "opacity 0.22s ease";
       setTimeout(() => el.remove(), 240);
-    }, 3000);
+    }, durationMs);
+  }
+
+  async function runSafeAction(label, fn) {
+    const a = api();
+    if (!a) {
+      showToast(`${label} 실패: 앱 백엔드에 연결되지 않았습니다.`, true);
+      return null;
+    }
+    try {
+      return await fn(a);
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err || "알 수 없는 오류");
+      showToast(`${label} 실패: ${msg}`, true);
+      return null;
+    }
   }
 
   function iconSvg(name, cls = "ico sm") {
@@ -525,6 +547,7 @@
 
   function renderRequestDetail(req) {
     if (!req) {
+      state.lastRenderedReqPath = null;
       $("detailTitle").textContent = "표시할 요청이 없습니다";
       $("detailMetaPills").innerHTML = "";
       $("detailBody").textContent =
@@ -640,9 +663,22 @@
 
     updateStartShortcutUI(req);
 
-    setSelectedTool(req.recommendedTool || "agy");
-    $("workDirInput").value =
+    const isSameReq = state.lastRenderedReqPath === req.path;
+    state.lastRenderedReqPath = req.path;
+
+    if (state.toolOverrides.has(req.path)) {
+      setSelectedTool(state.toolOverrides.get(req.path));
+    } else if (!isSameReq) {
+      setSelectedTool(req.recommendedTool || "agy");
+    }
+
+    const defaultWorkDir =
       req.workFolder || state.config.workDir || state.config.vault || state.config.inbox || "";
+    if (state.workDirOverrides.has(req.path)) {
+      $("workDirInput").value = state.workDirOverrides.get(req.path);
+    } else if (!isSameReq || !$("workDirInput").value.trim()) {
+      $("workDirInput").value = defaultWorkDir;
+    }
   }
 
   function renderLogs() {
@@ -1187,6 +1223,9 @@
     }
     state.pendingConfirmCb = onOk;
     $("confirmModal").hidden = false;
+    if ($("cancelConfirmBtn")) {
+      setTimeout(() => $("cancelConfirmBtn").focus(), 0);
+    }
   }
 
   async function triggerTaskStart(mode) {
@@ -1212,16 +1251,33 @@
       showToast("시작할 요청을 먼저 선택하세요.", true);
       return;
     }
-    const run = async () => {
-      const res = await api().start_task(
-        req.path,
-        state.selectedTool,
-        $("workDirInput").value,
-        $("autoAlertToggle").checked,
-        $("autoLogToggle").checked,
-        $("openAppToggle").checked
+    const run = async (forceOverwrite = false) => {
+      const res = await runSafeAction("GUI 작업 시작", (a) =>
+        a.start_task(
+          req.path,
+          state.selectedTool,
+          $("workDirInput").value,
+          $("autoAlertToggle").checked,
+          $("autoLogToggle").checked,
+          $("openAppToggle").checked,
+          Boolean(forceOverwrite)
+        )
       );
-      showToast(res.message || "작업 시작 보조 완료", !res.ok);
+      if (!res) return;
+      if (!res.ok && res.errorCode === "IN_PROGRESS_CONFLICT" && !forceOverwrite) {
+        if (res.state) applyStatePayload(res.state, true);
+        askConfirm(
+          `이 요청은 이미 '${res.currentOwner || "다른 담당"}'이(가) 처리중입니다.\n` +
+            `다른 담당의 작업을 덮어쓰면 결과가 충돌할 수 있습니다.\n그래도 노트북에서 덮어쓰고 GUI 작업을 시작하시겠습니까?`,
+          () => run(true),
+          {
+            title: "처리중 요청 덮어쓰기 주의",
+            okText: "덮어쓰고 시작",
+          }
+        );
+        return;
+      }
+      showToast(res.message || (res.ok ? "작업 시작 보조 완료" : "작업 시작 실패"), !res.ok);
       if (res.appMessage && !res.appOk) {
         showToast(res.appMessage, true);
       }
@@ -1233,10 +1289,10 @@
     if (req.isDesktopQueue) {
       askConfirm(
         "이 요청은 데스크탑 감시자(q1~q3)가 집어갈 수 있는 대상입니다. 그래도 노트북 전용 큐로 시작하시겠습니까?",
-        run
+        () => run(false)
       );
     } else {
-      await run();
+      await run(false);
     }
   }
 
@@ -1250,13 +1306,30 @@
       showToast("이미 이 요청을 CLI로 실행 중입니다.", true);
       return;
     }
-    const run = async () => {
-      const res = await api().start_cli_task(
-        req.path,
-        $("workDirInput").value,
-        $("autoAlertToggle").checked,
-        $("autoLogToggle").checked
+    const run = async (forceOverwrite = false) => {
+      const res = await runSafeAction("CLI 실행 시작", (a) =>
+        a.start_cli_task(
+          req.path,
+          $("workDirInput").value,
+          $("autoAlertToggle").checked,
+          $("autoLogToggle").checked,
+          Boolean(forceOverwrite)
+        )
       );
+      if (!res) return;
+      if (!res.ok && res.errorCode === "IN_PROGRESS_CONFLICT" && !forceOverwrite) {
+        if (res.state) applyStatePayload(res.state, true);
+        askConfirm(
+          `이 요청은 이미 '${res.currentOwner || "다른 담당"}'이(가) 처리중입니다.\n` +
+            `다른 담당의 작업을 덮어쓰면 결과가 충돌할 수 있습니다.\n그래도 노트북에서 덮어쓰고 CLI를 시작하시겠습니까?`,
+          () => run(true),
+          {
+            title: "처리중 요청 덮어쓰기 주의",
+            okText: "덮어쓰고 시작",
+          }
+        );
+        return;
+      }
       if (!res.ok) {
         state.cliNoticeByReq.set(req.path, res.message || "CLI를 시작하지 못했습니다.");
         showToast(res.message || "CLI 시작 실패", true);
@@ -1272,21 +1345,32 @@
     if (req.isDesktopQueue && req.cliTarget && req.cliTarget.supported) {
       askConfirm(
         "이 요청은 데스크탑 감시자(q1~q3)가 집어갈 수 있는 대상입니다. 그래도 노트북 CLI로 시작하시겠습니까?",
-        run
+        () => run(false)
       );
     } else {
-      await run();
+      await run(false);
     }
   }
 
   async function handleStopCliTask() {
     const req = getSelectedRequest();
     if (!req) return;
-    const res = await api().stop_cli_task(req.path);
-    showToast(res.message || "CLI 실행 중지", !res.ok);
-    state.bodyCache.delete(req.path);
-    if (res.state) applyStatePayload(res.state, true);
-    else await refreshState(true);
+    const label = (req.cliRun && req.cliRun.cliLabel) || "CLI";
+    askConfirm(
+      `실행 중인 ${label} 프로세스(${req.name})를 즉시 중지하시겠습니까?\n진행 중이던 작업이 중단될 수 있습니다.`,
+      async () => {
+        const res = await runSafeAction("CLI 중지", (a) => a.stop_cli_task(req.path));
+        if (!res) return;
+        showToast(res.message || (res.ok ? "CLI 실행을 중지했습니다." : "CLI 중지 실패"), !res.ok);
+        state.bodyCache.delete(req.path);
+        if (res.state) applyStatePayload(res.state, true);
+        else await refreshState(true);
+      },
+      {
+        title: "CLI 실행 중지 확인",
+        okText: "중지하기",
+      }
+    );
   }
 
   async function executeResumeCli({
@@ -1298,15 +1382,18 @@
     forceWhileRunning = false,
     stopRunningFirst = false,
   }) {
-    const res = await api().resume_cli_session(
-      reqPath || "",
-      Boolean(forceWhileRunning),
-      Boolean(stopRunningFirst),
-      cliId || "",
-      workDir || "",
-      sessionId || "",
-      reqName || ""
+    const res = await runSafeAction("세션 이어받기", (a) =>
+      a.resume_cli_session(
+        reqPath || "",
+        Boolean(forceWhileRunning),
+        Boolean(stopRunningFirst),
+        cliId || "",
+        workDir || "",
+        sessionId || "",
+        reqName || ""
+      )
     );
+    if (!res) return;
     if (res && !res.ok && res.errorCode === "RUNNING_CONFLICT") {
       const cmdPreview = res.displayCmd || "(세션 이어받기)";
       const label = res.cliLabel || cliId || "CLI";
@@ -1381,14 +1468,17 @@
       showToast("복사할 요청을 먼저 선택하세요.", true);
       return;
     }
-    const res = await api().copy_prompt(
-      req.path,
-      state.selectedTool,
-      $("workDirInput").value,
-      $("autoAlertToggle").checked,
-      $("autoLogToggle").checked
+    const res = await runSafeAction("프롬프트 복사", (a) =>
+      a.copy_prompt(
+        req.path,
+        state.selectedTool,
+        $("workDirInput").value,
+        $("autoAlertToggle").checked,
+        $("autoLogToggle").checked
+      )
     );
-    showToast(res.message || "복사 완료", !res.ok);
+    if (!res) return;
+    showToast(res.message || (res.ok ? "복사 완료" : "프롬프트 복사 실패"), !res.ok);
     if (res.ok) flashCopied($("copyPromptBtn"), "복사됨");
     state.bodyCache.delete(req.path);
     if (res.state) applyStatePayload(res.state, true);
@@ -1397,14 +1487,17 @@
   async function handleLaunchAppOnly(toolOverride) {
     const req = getSelectedRequest();
     const tool = toolOverride || state.selectedTool;
-    const res = await api().launch_app(
-      tool,
-      $("workDirInput").value,
-      req ? req.path : "",
-      $("autoAlertToggle").checked,
-      $("autoLogToggle").checked
+    const res = await runSafeAction("네이티브 앱 열기", (a) =>
+      a.launch_app(
+        tool,
+        $("workDirInput").value,
+        req ? req.path : "",
+        $("autoAlertToggle").checked,
+        $("autoLogToggle").checked
+      )
     );
-    showToast(res.message || "앱 실행 완료", !res.ok);
+    if (!res) return;
+    showToast(res.message || (res.ok ? "앱 실행 완료" : "앱 실행 실패"), !res.ok);
     if (req) state.bodyCache.delete(req.path);
     if (res.state) applyStatePayload(res.state, true);
   }
@@ -1412,9 +1505,19 @@
   async function handleUntrack() {
     const req = getSelectedRequest();
     if (!req) return;
-    const res = await api().untrack_task(req.path);
-    showToast(res.message || "추적 해제", !res.ok);
-    if (res.state) applyStatePayload(res.state, true);
+    askConfirm(
+      `'${req.name}' 요청의 완료 자동 감지를 해제하시겠습니까?\n해제하면 완료 시 자동 알림 생성과 볼트 작업 기록 업로드가 실행되지 않습니다.`,
+      async () => {
+        const res = await runSafeAction("추적 해제", (a) => a.untrack_task(req.path));
+        if (!res) return;
+        showToast(res.message || (res.ok ? "추적을 해제했습니다." : "추적 해제 실패"), !res.ok);
+        if (res.state) applyStatePayload(res.state, true);
+      },
+      {
+        title: "완료 감지 추적 해제",
+        okText: "추적 해제",
+      }
+    );
   }
 
   // ---------- 첫 실행 온보딩 위자드 ----------
@@ -1471,22 +1574,31 @@
 
   async function finishOnboarding(savePaths = true) {
     const a = api();
-    $("onboardingModal").hidden = true;
-    if (!a || !a.complete_onboarding) return;
+    if (!savePaths) {
+      $("onboardingModal").hidden = true;
+    }
+    if (!a || !a.complete_onboarding) {
+      $("onboardingModal").hidden = true;
+      return;
+    }
     const payload = savePaths
       ? {
           inbox: $("onbInboxInput").value,
           workDir: $("onbWorkDirInput").value,
         }
       : {};
-    const res = await a.complete_onboarding(payload);
-    if (res && res.ok) {
+    const res = await runSafeAction("초기 설정 저장", (bridge) => bridge.complete_onboarding(payload));
+    if (!res) return;
+    if (res.ok) {
+      $("onboardingModal").hidden = true;
       state.config = res.config || state.config;
       state.envCheck = res.envCheck || state.envCheck;
       if (savePaths) {
         showToast("초기 설정이 저장되었습니다.");
         await refreshState(true, true);
       }
+    } else if (savePaths) {
+      showToast(res.message || "초기 설정을 저장하지 못했습니다.", true);
     }
   }
 
@@ -1591,7 +1703,8 @@
       shortcutStartMode: $("cfgShortcutStartMode") ? $("cfgShortcutStartMode").value : getShortcutStartMode(),
       autoCheckUpdates: $("cfgAutoCheckUpdates") ? $("cfgAutoCheckUpdates").checked : true,
     };
-    const res = await api().save_settings(payload);
+    const res = await runSafeAction("설정 저장", (a) => a.save_settings(payload));
+    if (!res) return;
     if (!res.ok) {
       setShortcutStatus("error", res.message || "설정 저장 실패");
       showToast(res.message || "설정 저장 실패", true);
@@ -1809,24 +1922,43 @@
     });
 
     document.querySelectorAll("#toolSwitcher .seg-mini-btn").forEach((b) => {
-      b.addEventListener("click", () => setSelectedTool(b.getAttribute("data-tool")));
+      b.addEventListener("click", () => {
+        const tool = b.getAttribute("data-tool");
+        setSelectedTool(tool);
+        if (state.selectedReqPath) {
+          state.toolOverrides.set(state.selectedReqPath, tool);
+        }
+      });
     });
+
+    const saveWorkDirOverride = () => {
+      if (state.selectedReqPath) {
+        state.workDirOverrides.set(state.selectedReqPath, $("workDirInput").value);
+      }
+    };
+    $("workDirInput").addEventListener("input", saveWorkDirOverride);
+    $("workDirInput").addEventListener("change", saveWorkDirOverride);
 
     $("openReqFileBtn").addEventListener("click", async () => {
       const req = getSelectedRequest();
-      if (req) {
-        const res = await api().open_path(req.path);
-        if (!res.ok) showToast(res.message, true);
-      }
+      if (!req) return;
+      const res = await runSafeAction("요청 파일 열기", (a) => a.open_path(req.path));
+      if (res && !res.ok) showToast(res.message || "요청 파일을 열지 못했습니다.", true);
     });
 
     $("pickWorkDirBtn").addEventListener("click", async () => {
-      const res = await api().pick_folder($("workDirInput").value);
-      if (res.ok && res.path) $("workDirInput").value = res.path;
+      const res = await runSafeAction("작업 폴더 선택", (a) => a.pick_folder($("workDirInput").value));
+      if (!res) return;
+      if (res.ok && res.path) {
+        $("workDirInput").value = res.path;
+        saveWorkDirOverride();
+      } else if (!res.ok && res.message) {
+        showToast(res.message, true);
+      }
     });
     $("openWorkDirBtn").addEventListener("click", async () => {
-      const res = await api().open_path($("workDirInput").value);
-      if (!res.ok) showToast(res.message, true);
+      const res = await runSafeAction("작업 폴더 열기", (a) => a.open_path($("workDirInput").value));
+      if (res && !res.ok) showToast(res.message || "작업 폴더를 열지 못했습니다.", true);
     });
 
     $("startTaskBtn").addEventListener("click", () => triggerTaskStart("gui"));
@@ -1855,32 +1987,64 @@
     $("confirmManualBtn").addEventListener("click", async () => {
       const req = getSelectedRequest();
       if (!req) return;
-      const res = await api().manual_complete(
-        req.path,
-        state.selectedTool,
-        $("workDirInput").value,
-        $("manualStatusSelect").value,
-        $("manualNoteInput").value,
-        $("autoAlertToggle").checked,
-        $("autoLogToggle").checked
+      const res = await runSafeAction("수동 완료 업로드", (a) =>
+        a.manual_complete(
+          req.path,
+          state.selectedTool,
+          $("workDirInput").value,
+          $("manualStatusSelect").value,
+          $("manualNoteInput").value,
+          $("autoAlertToggle").checked,
+          $("autoLogToggle").checked
+        )
       );
-      $("manualModal").hidden = true;
-      showToast(res.message || "완료 처리되었습니다.", !res.ok);
+      if (!res) return;
+      if (res.ok) {
+        $("manualModal").hidden = true;
+      }
+      showToast(res.message || (res.ok ? "완료 처리되었습니다." : "완료 처리에 실패했습니다."), !res.ok);
       state.bodyCache.delete(req.path);
       if (res.state) applyStatePayload(res.state, true);
       else await refreshState(true);
     });
 
     // 로그 버튼
-    $("clearLogBtn").addEventListener("click", async () => {
-      await api().clear_logs();
-      state.logs = [];
-      state.lastLogSig = "";
-      renderLogs();
+    $("clearLogBtn").addEventListener("click", () => {
+      if (!state.logs.length) {
+        showToast("지울 활동 로그가 없습니다.");
+        return;
+      }
+      askConfirm(
+        `현재 표시된 활동 로그(${state.logs.length}줄)를 모두 지우시겠습니까?\n지운 로그는 되돌릴 수 없습니다.`,
+        async () => {
+          const res = await runSafeAction("로그 지우기", (a) => a.clear_logs());
+          if (!res) return;
+          if (!res.ok) {
+            showToast(res.message || "로그를 지우지 못했습니다.", true);
+            return;
+          }
+          state.logs = [];
+          state.lastLogSig = "";
+          renderLogs();
+          showToast("활동 로그를 지웠습니다.");
+        },
+        {
+          title: "활동 로그 지우기",
+          okText: "지우기",
+        }
+      );
     });
     $("copyLogBtn").addEventListener("click", async () => {
-      if (!state.logs.length) return;
-      await api().copy_text(state.logs.join("\n"));
+      if (!state.logs.length) {
+        showToast("복사할 활동 로그가 없습니다.");
+        return;
+      }
+      const res = await runSafeAction("로그 복사", (a) => a.copy_text(state.logs.join("\n")));
+      if (!res) return;
+      if (!res.ok) {
+        showToast(res.message || "활동 로그를 복사하지 못했습니다.", true);
+        return;
+      }
       flashCopied($("copyLogBtn"), "복사됨");
       showToast("활동 로그를 클립보드에 복사했습니다.");
     });
@@ -1891,17 +2055,15 @@
     }
     $("histOpenReqBtn").addEventListener("click", async () => {
       const entry = state.history[state.selectedHistoryIdx];
-      if (entry && entry.request_path) {
-        const res = await api().open_path(entry.request_path);
-        if (!res.ok) showToast(res.message, true);
-      }
+      if (!entry || !entry.request_path) return;
+      const res = await runSafeAction("요청 파일 열기", (a) => a.open_path(entry.request_path));
+      if (res && !res.ok) showToast(res.message || "요청 파일을 열지 못했습니다.", true);
     });
     $("histOpenAlertBtn").addEventListener("click", async () => {
       const entry = state.history[state.selectedHistoryIdx];
-      if (entry && entry.alert_file) {
-        const res = await api().open_path(entry.alert_file);
-        if (!res.ok) showToast(res.message, true);
-      }
+      if (!entry || !entry.alert_file) return;
+      const res = await runSafeAction("알림 파일 열기", (a) => a.open_path(entry.alert_file));
+      if (res && !res.ok) showToast(res.message || "알림 파일을 열지 못했습니다.", true);
     });
 
     // 설정 모달
@@ -1926,15 +2088,17 @@
     document.querySelectorAll("[data-pick-folder]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const targetId = btn.getAttribute("data-pick-folder");
-        const res = await api().pick_folder($(targetId).value);
-        if (res.ok && res.path) $(targetId).value = res.path;
+        const res = await runSafeAction("폴더 선택", (a) => a.pick_folder($(targetId).value));
+        if (res && res.ok && res.path) $(targetId).value = res.path;
+        else if (res && !res.ok && res.message) showToast(res.message, true);
       });
     });
     document.querySelectorAll("[data-pick-file]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const targetId = btn.getAttribute("data-pick-file");
-        const res = await api().pick_file($(targetId).value);
-        if (res.ok && res.path) $(targetId).value = res.path;
+        const res = await runSafeAction("파일 선택", (a) => a.pick_file($(targetId).value));
+        if (res && res.ok && res.path) $(targetId).value = res.path;
+        else if (res && !res.ok && res.message) showToast(res.message, true);
       });
     });
 

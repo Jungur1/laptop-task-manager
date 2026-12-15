@@ -123,11 +123,9 @@ html[data-theme="dark"] .ambient-bg {
     radial-gradient(620px 620px at 56% 106%, rgba(16, 185, 129, 0.20) 0%, rgba(16, 185, 129, 0) 70%);
 }
 
-/* 공통 리퀴드 글래스 재질 (노트북 내장 GPU 최적화된 블러 반경 + 레이어 격리) */
+/* 공통 리퀴드 글래스 재질 (노트북 내장 GPU·배터리 최적화: 다중 패널 backdrop-filter 제거) */
 .glass-surface {
-  background: var(--glass-bg);
-  backdrop-filter: blur(14px) saturate(155%);
-  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  background: var(--glass-bg-strong);
   border: 1px solid var(--glass-border);
   box-shadow: var(--glass-shadow), var(--glass-inset);
   border-radius: var(--radius-panel);
@@ -188,7 +186,7 @@ textarea:focus-visible,
   gap: 12px;
 }
 
-/* 1. 상단 헤더 */
+/* 1. 상단 헤더 (단일 레이어에만 경량 글래스 블러 유지) */
 .glass-header {
   display: flex;
   align-items: center;
@@ -197,6 +195,9 @@ textarea:focus-visible,
   padding: 10px 16px;
   border-radius: 24px;
   flex-shrink: 0;
+  background: var(--glass-bg);
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
 }
 
 .header-left {
@@ -333,11 +334,7 @@ textarea:focus-visible,
   background: currentColor;
 }
 .watcher-pill.watching .pulse-dot {
-  animation: pulse 1.5s infinite ease-in-out;
-}
-@keyframes pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.42; transform: scale(1.25); }
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.24);
 }
 
 .sync-stamp {

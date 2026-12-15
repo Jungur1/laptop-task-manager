@@ -1,4 +1,4 @@
-# 노트북 작업 관리 (Laptop Task Manager) v2.5.0
+# 노트북 작업 관리 (Laptop Task Manager) v2.6.0
 
 **Apple Liquid Glass Edition · 하이브리드(GUI + CLI) 노트북 작업 현황판**
 
@@ -29,7 +29,7 @@
 
 ## 설치 및 실행 방법 (노트북)
 
-1. `laptop-task-manager-v2.5.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
+1. `laptop-task-manager-v2.6.0.zip`을 노트북의 고정 폴더(예: `C:\Apps\LaptopTaskManager\`)에 압축 해제합니다.
    - 작업 표시줄에 고정한 뒤 경로가 바뀌지 않도록 영구 폴더에 두는 것을 권장합니다.
 2. 폴더 안의 **`LaptopTaskManager.exe`**를 더블클릭해 실행합니다.
    - 순수 네이티브 Win32 + Windows 11 기본 내장 Edge WebView2(`webview.dll` + `WebView2Loader.dll` 내장)를 직접 사용하므로 Python, `.NET Framework`, `pythonnet` 등 별도 런타임 설치가 전혀 필요 없습니다.
@@ -65,7 +65,7 @@
 
 - **버튼 위치**: 요청 상세 화면 하단 컨트롤 영역에서 파란 **`GUI로 시작 (복사 + 앱 열기)`** 버튼 바로 옆 초록 **`CLI로 시작`** 버튼으로 실행합니다. 실행 중에는 옆에 **`CLI 중지`** 버튼이 나타나며, 목록 카드와 상세 배지·로그 헤더에 `CLI 실행 중` 및 종료 코드가 표시됩니다.
 - **cmd 창 없는 백그라운드 실행 및 앱 내 실시간 로그**:
-  - `CLI로 시작`을 누르면 별도의 cmd/PowerShell 창을 띄우지 않고 백그라운드(`CREATE_NO_WINDOW`)로 비대화형 CLI(`agy -p`, `claude -p`, `codex exec`)를 실행합니다.
+  - `CLI로 시작`을 누르면 별도의 cmd/PowerShell 창을 띄우지 않고 백그라운드(`CREATE_NO_WINDOW`)로 비대화형 CLI(`agy -p`, `claude -p`, `codex exec -`)를 실행하며, 요청 본문은 명령줄 인자 대신 UTF-8 표준입력(`stdin`)으로만 전달해 큰따옴표 옵션 주입을 원천 차단합니다.
   - 표준 출력·오류는 UTF-8로 실시간 수집해 앱 하단 **`실시간 활동 및 CLI 출력 로그`**와 상세 안내 바(최근 출력 줄)에 즉시 표시합니다.
 - **수신자(`to:`)별 CLI 자동 선택**:
   - `to: agy` (또는 `agy-laptop` 등) → **Antigravity CLI (`agy`)**

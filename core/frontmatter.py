@@ -159,6 +159,38 @@ def _sanitize_filename_part(title: str, max_len: int = 24) -> str:
     return (cleaned or "작업완료")[:max_len]
 
 
+_ALERT_CONTENT_CACHE: Dict[str, Tuple[int, int, str]] = {}
+_ALERT_LAST_STAT: Dict[str, Tuple[int, int]] = {}
+_ALERT_CACHE_MAX = 256
+
+
+def clear_alert_cache() -> None:
+    """알림 파일 내용 캐시를 초기화한다."""
+    _ALERT_CONTENT_CACHE.clear()
+    _ALERT_LAST_STAT.clear()
+
+
+def read_alert_text_cached(
+    path: Path,
+    stat_sig: Optional[Tuple[int, int]] = None,
+) -> str:
+    """알림 파일 내용을 (mtime_ns, size) 기준으로 캐시해 변경 없는 파일의 반복 오픈을 방지한다."""
+    key = str(path)
+    sig = stat_sig
+    if sig is None:
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    cached = _ALERT_CONTENT_CACHE.get(key)
+    if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+    text = read_utf8(path)
+    if len(_ALERT_CONTENT_CACHE) >= _ALERT_CACHE_MAX:
+        for old_k in list(_ALERT_CONTENT_CACHE.keys())[: _ALERT_CACHE_MAX // 2]:
+            _ALERT_CONTENT_CACHE.pop(old_k, None)
+    _ALERT_CONTENT_CACHE[key] = (sig[0], sig[1], text)
+    return text
+
+
 def list_recent_alert_files(inbox_dir: Path, since_dt: datetime) -> List[Tuple[Path, float]]:
     """since_dt 이후에 생성/수정된 알림 파일 후보만 os.scandir 1회로 수집한다."""
     if not inbox_dir.is_dir():
@@ -180,7 +212,9 @@ def list_recent_alert_files(inbox_dir: Path, since_dt: datetime) -> List[Tuple[P
                     continue
                 if st.st_mtime < cutoff_ts:
                     continue
-                out.append((Path(entry.path), st.st_mtime))
+                p = Path(entry.path)
+                _ALERT_LAST_STAT[str(p)] = (st.st_mtime_ns, st.st_size)
+                out.append((p, st.st_mtime))
     except OSError:
         return []
     out.sort(key=lambda item: item[1], reverse=True)
@@ -198,12 +232,14 @@ def find_existing_alert(
         return None
     target_link = f"[[{req_stem}]]"
     cutoff_ts = since_dt.timestamp() - 2.0
+    use_cached_stat = recent_alerts is not None
     candidates = recent_alerts if recent_alerts is not None else list_recent_alert_files(inbox_dir, since_dt)
     for p, mtime in candidates:
         if mtime < cutoff_ts:
             continue
         try:
-            txt = read_utf8(p)
+            sig = _ALERT_LAST_STAT.get(str(p)) if use_cached_stat else None
+            txt = read_alert_text_cached(p, stat_sig=sig)
             if target_link in txt:
                 return p
         except Exception:
