@@ -1,22 +1,26 @@
 # -*- coding: utf-8 -*-
-"""요청 상세에서 CLI(agy · claude-code · codex)를 보이는 터미널 창으로 직접 실행·관리한다.
+"""요청 상세에서 CLI(agy · claude-code · codex)를 cmd 창 없이 백그라운드로 직접 실행·관리한다.
 
 설계 원칙:
 - 사용자가 'CLI로 시작' 버튼을 직접 눌렀을 때만 실행한다(자동 실행·상시 백그라운드 실행 금지).
+- cmd/PowerShell 창을 띄우지 않고 백그라운드(CREATE_NO_WINDOW)로 실행하며, 표준 출력·오류를 실시간 수집해 앱 로그에 표시한다.
 - 프롬프트는 임시 UTF-8 파일로 전달하고 셸 명령 문자열에 프롬프트를 이어 붙이지 않는다.
-- 실행 종료·중지·앱 종료 시 임시 파일과 자식 프로세스 트리를 모두 정리한다.
-- 숨김 실행을 금지하고, 권한 승인·추가 질문에 답할 수 있는 보이는 터미널 창으로 띄운다.
+- 앱을 닫았을 때 백그라운드 작업이 몰래 계속 도는 구조를 금지한다: 종료 확인 후 모든 CLI 자식 프로세스 트리를 즉시 종료하고,
+  Windows Job Object(KILL_ON_JOB_CLOSE)를 함께 적용해 비정상 종료 시에도 잔여 프로세스가 남지 않게 보장한다.
 """
 
 from __future__ import annotations
 
+import ctypes
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -25,6 +29,137 @@ from .inbox import InboxRequest
 
 CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+STARTF_USESHOWWINDOW = getattr(subprocess, "STARTF_USESHOWWINDOW", 0x00000001)
+SW_HIDE = 0
+
+MAX_CLI_OUTPUT_LINES = 400
+_ANSI_ESCAPE_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def _strip_ansi(text: str) -> str:
+    """터미널 ANSI 색상·커서 제어 시퀀스를 제거해 앱 로그에 깔끔하게 표시한다."""
+    if not text:
+        return ""
+    cleaned = _ANSI_ESCAPE_RE.sub("", text)
+    return cleaned.replace("\r", "").rstrip()
+
+
+def _make_hidden_startupinfo() -> Any:
+    """Windows에서 자식 콘솔 창을 완전히 숨기는 STARTUPINFO를 생성한다."""
+    if sys.platform != "win32":
+        return None
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= STARTF_USESHOWWINDOW
+    si.wShowWindow = SW_HIDE
+    return si
+
+
+class _ProcessJobGuard:
+    """Windows Job Object(KILL_ON_JOB_CLOSE)로 앱 종료 시 모든 CLI 자식 프로세스를 OS 차원에서 종료한다."""
+
+    def __init__(self) -> None:
+        self._handle: int = 0
+        if sys.platform != "win32":
+            return
+        try:
+            from ctypes import wintypes
+
+            class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class _IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_uint64),
+                    ("WriteOperationCount", ctypes.c_uint64),
+                    ("OtherOperationCount", ctypes.c_uint64),
+                    ("ReadTransferCount", ctypes.c_uint64),
+                    ("WriteTransferCount", ctypes.c_uint64),
+                    ("OtherTransferCount", ctypes.c_uint64),
+                ]
+
+            class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", _IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            kernel32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            kernel32.SetInformationJobObject.restype = wintypes.BOOL
+
+            h_job = kernel32.CreateJobObjectW(None, None)
+            if not h_job:
+                return
+            info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            ok = kernel32.SetInformationJobObject(
+                h_job,
+                9,  # JobObjectExtendedLimitInformation
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+            )
+            if ok:
+                self._handle = int(h_job)
+            else:
+                kernel32.CloseHandle(h_job)
+        except Exception:
+            self._handle = 0
+
+    def assign(self, pid: int) -> bool:
+        if sys.platform != "win32" or not self._handle or pid <= 0:
+            return False
+        try:
+            from ctypes import wintypes
+
+            kernel32 = ctypes.windll.kernel32
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
+            # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+            h_proc = kernel32.OpenProcess(0x0101, False, int(pid))
+            if not h_proc:
+                return False
+            try:
+                return bool(kernel32.AssignProcessToJobObject(self._handle, h_proc))
+            finally:
+                kernel32.CloseHandle(h_proc)
+        except Exception:
+            return False
+
+    def close(self) -> None:
+        if sys.platform != "win32" or not self._handle:
+            return
+        try:
+            ctypes.windll.kernel32.CloseHandle(self._handle)
+        except Exception:
+            pass
+        self._handle = 0
+
 
 _RUNNER_PS1_TEMPLATE = r"""param(
     [Parameter(Mandatory=$true)][string]$CliPath,
@@ -41,22 +176,17 @@ try {
     [Console]::InputEncoding = $utf8NoBom
     [Console]::OutputEncoding = $utf8NoBom
     $OutputEncoding = $utf8NoBom
-    $Host.UI.RawUI.WindowTitle = $WindowTitle
 } catch {}
 
 if (Test-Path -LiteralPath $WorkDir -PathType Container) {
     Set-Location -LiteralPath $WorkDir
 }
 
-Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host " $WindowTitle" -ForegroundColor Cyan
-Write-Host " CLI: $CliKind ($CliPath)" -ForegroundColor DarkGray
-Write-Host " 작업 폴더: $WorkDir" -ForegroundColor DarkGray
-Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host ""
+Write-Output "[시작] $WindowTitle"
+Write-Output "[정보] CLI=$CliKind ($CliPath) | 폴더=$WorkDir"
 
 if (-not (Test-Path -LiteralPath $PromptFile -PathType Leaf)) {
-    Write-Host "[오류] 임시 프롬프트 파일을 찾을 수 없습니다: $PromptFile" -ForegroundColor Red
+    Write-Output "[오류] 임시 프롬프트 파일을 찾을 수 없습니다: $PromptFile"
     exit 2
 }
 
@@ -86,34 +216,32 @@ $exitCode = 0
 try {
     if ($CliKind -eq "agy") {
         if ($addVault) {
-            & $CliPath --add-dir $VaultDir -i $argPrompt
+            & $CliPath --add-dir $VaultDir -p $argPrompt 2>&1 | ForEach-Object { "$_" }
         } else {
-            & $CliPath -i $argPrompt
+            & $CliPath -p $argPrompt 2>&1 | ForEach-Object { "$_" }
         }
     } elseif ($CliKind -eq "claude-code") {
         if ($addVault) {
-            & $CliPath --add-dir $VaultDir $argPrompt
+            & $CliPath --add-dir $VaultDir -p $argPrompt 2>&1 | ForEach-Object { "$_" }
         } else {
-            & $CliPath $argPrompt
+            & $CliPath -p $argPrompt 2>&1 | ForEach-Object { "$_" }
         }
     } elseif ($CliKind -eq "codex") {
-        & $CliPath $argPrompt
+        & $CliPath exec $argPrompt 2>&1 | ForEach-Object { "$_" }
     } else {
-        Write-Host "[오류] 지원하지 않는 CLI 종류입니다: $CliKind" -ForegroundColor Red
+        Write-Output "[오류] 지원하지 않는 CLI 종류입니다: $CliKind"
         exit 3
     }
     if ($null -ne $LASTEXITCODE) {
         $exitCode = [int]$LASTEXITCODE
     }
 } catch {
-    Write-Host "[오류] CLI 실행 중 예외가 발생했습니다: $_" -ForegroundColor Red
+    Write-Output "[오류] CLI 실행 중 예외가 발생했습니다: $_"
     $exitCode = 1
 }
 
 if ($exitCode -ne 0) {
-    Write-Host ""
-    Write-Host "[노트북 작업 관리] CLI가 종료 코드 $exitCode 로 종료되었습니다." -ForegroundColor Yellow
-    Write-Host "로그인이 필요한 경우 터미널에서 로그인 후 다시 시도하거나 앱에서 'GUI로 시작'을 이용하세요." -ForegroundColor Yellow
+    Write-Output "[종료] CLI가 종료 코드 $exitCode 로 종료되었습니다. 로그인 상태를 확인하거나 앱에서 'GUI로 시작'을 이용하세요."
 }
 exit $exitCode
 """
@@ -405,6 +533,9 @@ class CliRunRecord:
     finished_at: str = ""
     exit_code: Optional[int] = None
     error_message: str = ""
+    last_line: str = ""
+    output_count: int = 0
+    output_lines: List[str] = field(default_factory=list)
     temp_dir: Optional[Path] = None
     prompt_file: Optional[Path] = None
     runner_file: Optional[Path] = None
@@ -424,16 +555,19 @@ class CliRunRecord:
             "state": self.state,
             "exitCode": self.exit_code,
             "errorMessage": self.error_message,
+            "lastLine": self.last_line,
+            "outputCount": self.output_count,
         }
 
 
 class CliProcessManager:
-    """요청별 CLI 자식 프로세스의 실행·중복 방지·중지·임시파일 정리·종료 코드 추적을 관리한다."""
+    """요청별 백그라운드 CLI 자식 프로세스의 실행·실시간 출력 수집·중복 방지·중지·앱 종료 일괄 정리를 관리한다."""
 
     def __init__(
         self,
         on_log: Optional[Callable[[str], None]] = None,
         on_change: Optional[Callable[[CliRunRecord], None]] = None,
+        on_output: Optional[Callable[[CliRunRecord], None]] = None,
         which_fn: Callable[[str], Optional[str]] = shutil.which,
         spawn_fn: Optional[Callable[..., Any]] = None,
     ) -> None:
@@ -441,8 +575,11 @@ class CliProcessManager:
         self._runs: Dict[str, CliRunRecord] = {}
         self._on_log = on_log or (lambda _msg: None)
         self._on_change = on_change or (lambda _rec: None)
+        self._on_output = on_output or (lambda _rec: None)
         self._which_fn = which_fn
         self._spawn_fn = spawn_fn or subprocess.Popen
+        self._job_guard = _ProcessJobGuard()
+        self._last_output_notify: float = 0.0
 
     def is_running(self, req_path: Path | str) -> bool:
         key = _normalize_req_key(req_path)
@@ -463,6 +600,12 @@ class CliProcessManager:
         with self._lock:
             rec = self._runs.get(key)
             return rec.to_dict() if rec else None
+
+    def get_run_output(self, req_path: Path | str) -> List[str]:
+        key = _normalize_req_key(req_path)
+        with self._lock:
+            rec = self._runs.get(key)
+            return list(rec.output_lines) if rec else []
 
     def _cleanup_temp_dir(self, rec: CliRunRecord) -> None:
         td = rec.temp_dir
@@ -568,14 +711,21 @@ class CliProcessManager:
             title,
         ]
 
-        # 5. 보이는 터미널 창으로 실행 (숨김 실행 금지: CREATE_NEW_CONSOLE만 사용)
-        creation_flags = CREATE_NEW_CONSOLE if sys.platform == "win32" else 0
+        # 5. cmd 창을 띄우지 않는 백그라운드 실행 (CREATE_NO_WINDOW + SW_HIDE + 파이프 수집)
+        creation_flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        startupinfo = _make_hidden_startupinfo()
+        spawn_kwargs: Dict[str, Any] = {
+            "cwd": str(work_dir),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "creationflags": creation_flags,
+        }
+        if startupinfo is not None:
+            spawn_kwargs["startupinfo"] = startupinfo
+
         try:
-            proc = self._spawn_fn(
-                cmd,
-                cwd=str(work_dir),
-                creationflags=creation_flags,
-            )
+            proc = self._spawn_fn(cmd, **spawn_kwargs)
         except Exception as exc:
             shutil.rmtree(temp_dir, ignore_errors=True)
             msg = f"{target.label} 실행에 실패했습니다: {exc}. 'GUI로 시작' 버튼으로 진행할 수 있습니다."
@@ -587,6 +737,10 @@ class CliProcessManager:
                 "cliTarget": target.to_dict(),
             }
 
+        pid = int(getattr(proc, "pid", 0) or 0)
+        if pid > 0:
+            self._job_guard.assign(pid)
+
         rec = CliRunRecord(
             req_key=key,
             req_path=str(req.path),
@@ -595,7 +749,7 @@ class CliProcessManager:
             cli_label=target.label,
             cli_exe=cli_exe,
             work_dir=str(work_dir),
-            pid=int(getattr(proc, "pid", 0) or 0),
+            pid=pid,
             started_at=datetime.now().strftime("%H:%M:%S"),
             state="running",
             temp_dir=temp_dir,
@@ -607,24 +761,64 @@ class CliProcessManager:
             self._runs[key] = rec
 
         self._on_log(
-            f"[CLI 시작] {req.name} · {target.label} · PID={rec.pid} · 폴더={work_dir}"
+            f"[CLI 백그라운드 시작] {req.name} · {target.label} · PID={rec.pid} · 폴더={work_dir}"
         )
 
-        # 프로세스 종료 대기 및 임시 파일 정리용 단발 감시 스레드 (프로세스 종료 즉시 소멸)
+        # 출력 스트리밍 및 프로세스 종료 대기·정리용 단발 감시 스레드 (프로세스 종료 즉시 소멸)
         threading.Thread(target=self._wait_and_finalize, args=(rec,), daemon=True).start()
 
         return {
             "ok": True,
-            "message": f"{target.label}를 새 터미널 창에서 시작했습니다 (PID {rec.pid}).",
+            "message": f"{target.label}를 백그라운드에서 시작했습니다 (PID {rec.pid}). 진행 상태는 아래 로그에 표시됩니다.",
             "cliTarget": target.to_dict(),
             "cliRun": rec.to_dict(),
             "workDir": str(work_dir),
         }
 
+    def _consume_output(self, rec: CliRunRecord, stream: Any) -> None:
+        """백그라운드 CLI의 stdout/stderr 스트림을 UTF-8 줄 단위로 읽어 앱 로그에 실시간 반영한다."""
+        try:
+            while True:
+                raw = stream.readline()
+                if not raw:
+                    break
+                if isinstance(raw, bytes):
+                    text = raw.decode("utf-8", errors="replace")
+                else:
+                    text = str(raw)
+                cleaned = _strip_ansi(text)
+                if not cleaned:
+                    continue
+                with self._lock:
+                    rec.output_lines.append(cleaned)
+                    if len(rec.output_lines) > MAX_CLI_OUTPUT_LINES:
+                        rec.output_lines = rec.output_lines[-MAX_CLI_OUTPUT_LINES:]
+                    rec.last_line = cleaned
+                    rec.output_count += 1
+                self._on_log(f"[CLI:{rec.cli_id}] {cleaned}")
+
+                now = time.monotonic()
+                if now - self._last_output_notify >= 0.25:
+                    self._last_output_notify = now
+                    try:
+                        self._on_output(rec)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
     def _wait_and_finalize(self, rec: CliRunRecord) -> None:
         proc = rec.proc
         exit_code: Optional[int] = None
         if proc is not None:
+            stream = getattr(proc, "stdout", None)
+            if stream is not None:
+                self._consume_output(rec, stream)
             try:
                 exit_code = int(proc.wait())
             except Exception:
@@ -705,9 +899,10 @@ class CliProcessManager:
                 rec.finished_at = datetime.now().strftime("%H:%M:%S")
                 self._cleanup_temp_dir(rec)
 
-        # 혹시 남은 임시 디렉터리도 모두 정리
+        # 혹시 남은 임시 디렉터리도 모두 정리하고 Job Object를 닫아 잔여 프로세스를 완전히 차단
         with self._lock:
             for rec in self._runs.values():
                 self._cleanup_temp_dir(rec)
+        self._job_guard.close()
 
         return len(targets)

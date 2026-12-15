@@ -2,7 +2,7 @@
 """PyWebView JS-Python 브리지 API (노트북 하이브리드 작업 관리 대시보드).
 
 설계 원칙 유지:
-- 실제 작업은 사용자가 Antigravity(agy)·Claude 네이티브 GUI 앱 또는 보이는 CLI 터미널에서 직접 수행한다.
+- 실제 작업은 사용자가 Antigravity(agy)·Claude 네이티브 GUI 앱 또는 cmd 창 없는 백그라운드 CLI로 직접 수행한다.
 - 커스텀 앱은 현황판 표시, 작업 시작 보조(복사·폴더 열기·네이티브 앱/CLI 실행),
   그리고 창이 열려 있는 동안의 완료 자동 감지 및 결과 자동 업로드만 담당한다.
 - 백그라운드 서비스·상시 감시·자동 시작은 절대 없다.
@@ -154,6 +154,7 @@ class DashboardAPI:
         self.cli_manager = cli_manager or CliProcessManager(
             on_log=self._append_log,
             on_change=self._on_cli_state_change,
+            on_output=self._on_cli_output,
         )
 
     def _init_update_info_from_cfg(self, cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -185,6 +186,21 @@ class DashboardAPI:
     def _on_cli_state_change(self, _rec: CliRunRecord) -> None:
         self._notify_js("__onCliEvent")
 
+    def _on_cli_output(self, _rec: CliRunRecord) -> None:
+        self._notify_js("__onCliOutput")
+
+    def get_logs(self) -> Dict[str, Any]:
+        """실시간 CLI 출력 및 활동 로그와 실행 중 CLI 상태만 경량으로 반환한다."""
+        with self._lock:
+            logs_copy = list(self.logs)
+        return {
+            "logs": logs_copy,
+            "cliStatus": {
+                "runningCount": self.cli_manager.running_count(),
+                "running": self.cli_manager.list_running(),
+            },
+        }
+
     def shutdown(self) -> int:
         """앱 종료 시 실행 중인 CLI 자식 프로세스와 임시 파일을 모두 정리한다."""
         return self.cli_manager.terminate_all()
@@ -208,8 +224,8 @@ class DashboardAPI:
             return
         with self._lock:
             self.logs.append(f"[{stamp}] {cleaned}")
-            if len(self.logs) > 250:
-                self.logs = self.logs[-250:]
+            if len(self.logs) > 400:
+                self.logs = self.logs[-400:]
 
     def _load_history_cached(self) -> List[HistoryEntry]:
         from .history import HISTORY_PATH
@@ -724,7 +740,7 @@ class DashboardAPI:
         auto_alert: bool = True,
         auto_work_log: bool = True,
     ) -> Dict[str, Any]:
-        """사용자가 'CLI로 시작'을 눌렀을 때만 수신자(to:)에 맞는 CLI를 보이는 터미널에서 실행한다."""
+        """사용자가 'CLI로 시작'을 눌렀을 때만 수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행한다."""
         with self._lock:
             req = self._req_by_path.get(req_path)
         if req is None and req_path:

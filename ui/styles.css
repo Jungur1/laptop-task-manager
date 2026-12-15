@@ -1102,8 +1102,8 @@ textarea:focus-visible,
 /* 활동 로그 */
 .log-card {
   flex: 0.72;
-  min-height: 112px;
-  max-height: 185px;
+  min-height: 128px;
+  max-height: 220px;
   padding: 10px 14px;
   display: flex;
   flex-direction: column;
@@ -1114,6 +1114,26 @@ textarea:focus-visible,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+}
+.log-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.log-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent-green);
+  background: rgba(22, 163, 74, 0.14);
+  border: 1px solid rgba(22, 163, 74, 0.28);
+  white-space: nowrap;
 }
 .log-title {
   font-size: 12px;
@@ -1140,6 +1160,9 @@ textarea:focus-visible,
 }
 .log-line {
   word-break: break-word;
+}
+.log-line.cli-out {
+  color: var(--text-primary);
 }
 
 /* 작업 이력 뷰 */

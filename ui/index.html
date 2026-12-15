@@ -32,7 +32,7 @@
             <span class="queue-pill" id="queuePill">laptop 큐</span>
             <span class="hybrid-pill">하이브리드</span>
           </div>
-          <p class="brand-sub">GUI(네이티브 앱) · CLI(보이는 터미널) 선택 실행 · 열림 중 완료 자동 감지 및 볼트 업로드</p>
+          <p class="brand-sub">GUI(네이티브 앱) · CLI(백그라운드 실행 · 실시간 로그) 선택 실행 · 열림 중 완료 자동 감지 및 볼트 업로드</p>
         </div>
       </div>
 
@@ -254,7 +254,7 @@
                 <span>GUI로 시작 (복사 + 앱 열기)</span>
                 <kbd class="kbd-hint btn-kbd" id="startGuiKbd">Ctrl+Enter</kbd>
               </button>
-              <button class="glass-btn cli-cta" id="startCliBtn" title="수신자(to:)에 맞는 CLI를 보이는 터미널 창에서 직접 실행">
+              <button class="glass-btn cli-cta" id="startCliBtn" title="수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행하고 앱 안에서 로그 확인">
                 <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
                   <polyline points="4 17 10 11 4 5"/>
                   <line x1="12" y1="19" x2="20" y2="19"/>
@@ -291,7 +291,10 @@
           <!-- 실시간 활동 로그 -->
           <section class="glass-surface log-card">
             <div class="log-head">
-              <span class="log-title">자동 완료 감지 및 업로드 로그</span>
+              <div class="log-head-left">
+                <span class="log-title">실시간 활동 및 CLI 출력 로그</span>
+                <span class="log-live-pill" id="logLivePill" hidden>CLI 백그라운드 실행 중</span>
+              </div>
               <div class="log-head-actions">
                 <button class="glass-btn xs" id="copyLogBtn">복사</button>
                 <button class="glass-btn xs" id="clearLogBtn">지우기</button>
@@ -373,7 +376,7 @@
                 <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
               </div>
               <strong>GUI · CLI 자유 선택 실행</strong>
-              <p>프롬프트 복사 + 네이티브 앱으로 여는 'GUI로 시작'과, 보이는 터미널에서 바로 실행하는 'CLI로 시작'(agy·claude-code·codex)을 그때그때 선택합니다.</p>
+              <p>프롬프트 복사 + 네이티브 앱으로 여는 'GUI로 시작'과, cmd 창 없이 백그라운드에서 실행하고 앱 로그로 확인하는 'CLI로 시작'(agy·claude-code·codex)을 그때그때 선택합니다.</p>
             </div>
             <div class="onb-feature-card">
               <div class="onb-feat-ico green">
@@ -416,7 +419,7 @@
           <p class="onb-lead">작업 표시줄에 고정해 두고 필요할 때만 열어 아래 3단계로 사용하세요.</p>
           <ol class="onb-flow-list">
             <li><strong>요청 선택</strong> — 왼쪽 목록에서 노트북 요청을 클릭해 원문과 작업 폴더를 확인합니다.</li>
-            <li><strong>GUI 또는 CLI로 시작</strong> — <strong>GUI로 시작</strong>은 프롬프트 복사 후 네이티브 앱을 열어 <kbd class="kbd-inline">Ctrl+V</kbd>로 진행하고, <strong>CLI로 시작</strong>은 보이는 터미널 창에서 프롬프트를 바로 전달해 실행합니다.</li>
+            <li><strong>GUI 또는 CLI로 시작</strong> — <strong>GUI로 시작</strong>은 프롬프트 복사 후 네이티브 앱을 열어 <kbd class="kbd-inline">Ctrl+V</kbd>로 진행하고, <strong>CLI로 시작</strong>은 cmd 창 없이 백그라운드에서 실행하며 진행 상태를 아래 로그로 확인합니다.</li>
             <li><strong>자동 업로드 후 종료</strong> — 완료가 감지되면 알림과 볼트 기록이 자동 업로드됩니다. 끝나면 창을 닫으세요.</li>
           </ol>
           <div class="shortcut-strip">
@@ -445,7 +448,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="settingsTitle">노트북 작업 관리 설정</h3>
-          <span class="version-tag" id="aboutVersionTag">v2.3.0</span>
+          <span class="version-tag" id="aboutVersionTag">v2.4.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeSettingsBtn" aria-label="설정 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -514,7 +517,7 @@
           <div class="update-settings-top">
             <div class="update-settings-copy">
               <strong id="cfgUpdateHeadline">앱 업데이트 (GitHub Releases)</strong>
-              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.3.0 · 아직 확인하지 않았습니다.</span>
+              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.4.0 · 아직 확인하지 않았습니다.</span>
             </div>
             <div class="update-settings-actions">
               <button type="button" class="glass-btn sm" id="openUpdateModalFromSettingsBtn" hidden>새 버전 보기</button>
@@ -592,7 +595,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="updateModalTitle">앱 업데이트 정보</h3>
-          <span class="version-tag" id="updateModalVersionPill">v2.3.0</span>
+          <span class="version-tag" id="updateModalVersionPill">v2.4.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeUpdateModalBtn" aria-label="업데이트 창 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>

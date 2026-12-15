@@ -514,8 +514,8 @@
       cliBtn.title = !cliState.canStart
         ? cliState.reason
         : effectiveMode === "cli"
-          ? `수신자(to:)에 맞는 CLI를 보이는 터미널 창에서 직접 실행 (${shortcut})`
-          : "수신자(to:)에 맞는 CLI를 보이는 터미널 창에서 직접 실행";
+          ? `수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행 (${shortcut})`
+          : "수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행";
     }
     if ($("onbStartShortcutKbd")) {
       $("onbStartShortcutKbd").textContent = shortcut;
@@ -588,9 +588,10 @@
       $("startCliBtnLabel").textContent = `CLI 실행 중 (${cliRun.cliId})`;
       $("stopCliBtn").hidden = false;
       $("stopCliBtn").disabled = false;
+      const latestSnippet = cliRun.lastLine ? ` · 최근 출력: ${cliRun.lastLine}` : "";
       renderCliNotice(
         "running",
-        `${cliRun.cliLabel}가 보이는 터미널 창에서 실행 중입니다 (PID ${cliRun.pid}). 권한 승인이나 질문은 터미널 창에서 바로 답하세요.`,
+        `${cliRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${cliRun.pid}). 진행 상태와 출력은 아래 로그에서 실시간으로 확인할 수 있습니다${latestSnippet}`,
         false
       );
     } else {
@@ -619,16 +620,30 @@
   }
 
   function renderLogs() {
+    const livePill = $("logLivePill");
+    if (livePill) {
+      const cliCnt = (state.cliStatus && state.cliStatus.runningCount) || 0;
+      livePill.hidden = cliCnt <= 0;
+      if (cliCnt > 0) {
+        livePill.textContent = `CLI 백그라운드 실행 중 · ${cliCnt}건`;
+      }
+    }
+
     const sig = state.logs.length ? `${state.logs.length}:${state.logs[state.logs.length - 1]}` : "0";
     if (sig === state.lastLogSig) return;
     state.lastLogSig = sig;
 
     const box = $("logBox");
     if (!state.logs.length) {
-      box.innerHTML = `<div class="log-line" style="opacity:0.6">활동 로그가 여기에 기록됩니다.</div>`;
+      box.innerHTML = `<div class="log-line" style="opacity:0.6">활동 로그 및 백그라운드 CLI 출력이 여기에 실시간으로 기록됩니다.</div>`;
       return;
     }
-    box.innerHTML = state.logs.map((ln) => `<div class="log-line">${escapeHtml(ln)}</div>`).join("");
+    box.innerHTML = state.logs
+      .map((ln) => {
+        const isCliOut = ln.includes("[CLI:");
+        return `<div class="log-line${isCliOut ? " cli-out" : ""}">${escapeHtml(ln)}</div>`;
+      })
+      .join("");
     box.scrollTop = box.scrollHeight;
   }
 
@@ -913,6 +928,37 @@
     }
   };
 
+  // CLI 백그라운드 출력 스트리밍 시 Python이 호출하는 경량 비동기 콜백
+  window.__onCliOutput = async () => {
+    const a = api();
+    if (!a || !a.get_logs) return;
+    try {
+      const res = await a.get_logs();
+      if (!res) return;
+      state.logs = res.logs || state.logs;
+      if (res.cliStatus) {
+        state.cliStatus = res.cliStatus;
+      }
+      renderHeader();
+      renderLogs();
+      const sel = getSelectedRequest();
+      if (sel && state.cliStatus && Array.isArray(state.cliStatus.running)) {
+        const activeRun = state.cliStatus.running.find((r) => r.reqPath === sel.path);
+        if (activeRun) {
+          sel.cliRun = activeRun;
+          const latestSnippet = activeRun.lastLine ? ` · 최근 출력: ${activeRun.lastLine}` : "";
+          renderCliNotice(
+            "running",
+            `${activeRun.cliLabel}가 백그라운드에서 실행 중입니다 (PID ${activeRun.pid}). 진행 상태와 출력은 아래 로그에서 실시간으로 확인할 수 있습니다${latestSnippet}`,
+            false
+          );
+        }
+      }
+    } catch (_err) {
+      // ignore
+    }
+  };
+
   // CLI 프로세스 종료/상태 변경 시 Python이 호출하는 비동기 콜백
   window.__onCliEvent = async () => {
     const a = api();
@@ -932,7 +978,7 @@
 
   function renderUpdateUI() {
     const info = state.updateStatus;
-    const curVer = (info && info.currentVersion) || state.appVersion || "2.3.0";
+    const curVer = (info && info.currentVersion) || state.appVersion || "2.4.0";
     const hasUpdate = Boolean(info && info.ok && info.hasUpdate && info.latestVersion);
     const checking = Boolean(info && info.checking);
 

@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 APP_DIR = Path(__file__).resolve().parent
 if str(APP_DIR) not in sys.path:
@@ -541,16 +542,40 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             self.assertIn("GUI로 시작", t.reason)
 
     def test_cli_prompt_delivery_duplicate_guard_stop_and_cleanup(self) -> None:
-        """CLI 실행 시 UTF-8 임시 파일 전달, 보이는 콘솔 플래그, 중복 실행 방지, 중지 및 임시 파일 정리를 검증한다."""
+        """CLI 백그라운드 실행(창 숨김), UTF-8 임시 파일 전달, 실시간 로그 수집, 중복 방지 및 임시 파일 정리를 검증한다."""
+        import io
         import threading
         import time
 
         class _FakeProc:
-            def __init__(self, pid: int, gate: threading.Event, rc: int = 0) -> None:
+            def __init__(self, pid: int, gate: threading.Event, rc: int = 0, lines: list[bytes] | None = None) -> None:
                 self.pid = pid
                 self._gate = gate
                 self._rc = rc
                 self._done = False
+                self._lines = list(lines or [])
+                self.stdout = self._make_stream()
+
+            def _make_stream(self) -> Any:
+                gate = self._gate
+                lines = self._lines
+
+                class _Stream:
+                    def __init__(self) -> None:
+                        self._idx = 0
+
+                    def readline(self) -> bytes:
+                        if self._idx < len(lines):
+                            out = lines[self._idx]
+                            self._idx += 1
+                            return out
+                        gate.wait(timeout=3.0)
+                        return b""
+
+                    def close(self) -> None:
+                        pass
+
+                return _Stream()
 
             def wait(self, timeout: float | None = None) -> int:
                 self._gate.wait(timeout=timeout)
@@ -599,23 +624,40 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             spawned_calls: list[dict] = []
             gate = threading.Event()
             captured_prompt_content: list[str] = []
+            captured_runner_content: list[str] = []
             captured_temp_dir: list[Path] = []
+            emitted_logs: list[str] = []
 
             def _fake_which(name: str) -> str | None:
                 if name in {"agy", "powershell.exe", "powershell"}:
                     return f"C:\\FakeBin\\{name}.exe"
                 return None
 
-            def _fake_spawn(cmd: list[str], cwd: str = "", creationflags: int = 0) -> _FakeProc:
-                spawned_calls.append({"cmd": list(cmd), "cwd": cwd, "flags": creationflags})
-                # 임시 프롬프트 파일에서 한글·따옴표가 깨지지 않았는지 즉시 확인
+            def _fake_spawn(cmd: list[str], **kwargs: Any) -> _FakeProc:
+                spawned_calls.append({"cmd": list(cmd), **kwargs})
+                # 임시 프롬프트 파일 및 래퍼 스크립트 검증
                 pf_idx = cmd.index("-PromptFile") + 1
                 pf = Path(cmd[pf_idx])
+                rf_idx = cmd.index("-File") + 1
+                rf = Path(cmd[rf_idx])
                 captured_temp_dir.append(pf.parent)
                 captured_prompt_content.append(pf.read_text(encoding="utf-8"))
-                return _FakeProc(pid=43210, gate=gate, rc=0)
+                captured_runner_content.append(rf.read_text(encoding="utf-8-sig"))
+                return _FakeProc(
+                    pid=0,
+                    gate=gate,
+                    rc=0,
+                    lines=[
+                        "\x1b[32m[진행] 백그라운드 CLI 1단계 시작\x1b[0m\n".encode("utf-8"),
+                        "한글 출력 정상 수집 완료\n".encode("utf-8"),
+                    ],
+                )
 
-            mgr = CliProcessManager(which_fn=_fake_which, spawn_fn=_fake_spawn)
+            mgr = CliProcessManager(
+                on_log=emitted_logs.append,
+                which_fn=_fake_which,
+                spawn_fn=_fake_spawn,
+            )
             api = DashboardAPI(history_path=hist_path, cli_manager=mgr, config_path=root / "config.json")
             api.cfg["vault"] = str(vault)
             api.cfg["inbox"] = str(inbox)
@@ -626,7 +668,7 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             api.get_state("laptop_pending")
             self.assertEqual(len(spawned_calls), 0)
 
-            # CLI 시작 실행
+            # CLI 백그라운드 시작 실행
             res = api.start_cli_task(str(req_path), str(work_dir))
             self.assertTrue(res["ok"], msg=res)
             self.assertEqual(len(spawned_calls), 1)
@@ -634,10 +676,18 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             # 셸 문자열에 프롬프트를 이어 붙이지 않고 -PromptFile로 전달했는지 검증
             self.assertNotIn(tricky_text, " ".join(call["cmd"]))
             self.assertIn(tricky_text, captured_prompt_content[0])
-            # 숨김 실행 금지: Windows에서 CREATE_NEW_CONSOLE 사용, CREATE_NO_WINDOW 미사용
+            # 비대화형 백그라운드 실행 인자(-p / exec) 포함 여부 검증
+            self.assertIn("-p $argPrompt", captured_runner_content[0])
+            self.assertIn("exec $argPrompt", captured_runner_content[0])
+            # cmd 창 숨김 백그라운드 실행 검증: CREATE_NO_WINDOW 사용, CREATE_NEW_CONSOLE 미사용, 파이프 연결
             if sys.platform == "win32":
-                self.assertEqual(call["flags"], CREATE_NEW_CONSOLE)
-                self.assertNotEqual(call["flags"], CREATE_NO_WINDOW)
+                self.assertEqual(call["creationflags"], CREATE_NO_WINDOW)
+                self.assertNotEqual(call["creationflags"], CREATE_NEW_CONSOLE)
+                self.assertIsNotNone(call.get("startupinfo"))
+                self.assertEqual(call["startupinfo"].wShowWindow, 0)
+            self.assertEqual(call["stdin"], subprocess.DEVNULL)
+            self.assertEqual(call["stdout"], subprocess.PIPE)
+            self.assertEqual(call["stderr"], subprocess.STDOUT)
 
             # 같은 요청 중복 실행 방지 검증
             dup = api.start_cli_task(str(req_path), str(work_dir))
@@ -645,7 +695,7 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             self.assertEqual(dup["errorCode"], "ALREADY_RUNNING")
             self.assertEqual(len(spawned_calls), 1)
 
-            # 프로세스 정상 종료 후 종료 코드 기록 및 임시 파일 자동 정리 검증
+            # 프로세스 정상 종료 후 실시간 출력 수집(ANSI 제거)·종료 코드 기록·임시 파일 자동 정리 검증
             gate.set()
             deadline = time.perf_counter() + 3.0
             while mgr.is_running(req_path) and time.perf_counter() < deadline:
@@ -655,7 +705,19 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             assert info is not None
             self.assertEqual(info["state"], "exited")
             self.assertEqual(info["exitCode"], 0)
+            self.assertEqual(info["outputCount"], 2)
+            self.assertEqual(info["lastLine"], "한글 출력 정상 수집 완료")
+            out_lines = mgr.get_run_output(req_path)
+            self.assertEqual(out_lines[0], "[진행] 백그라운드 CLI 1단계 시작")
+            self.assertEqual(out_lines[1], "한글 출력 정상 수집 완료")
+            self.assertTrue(any("[CLI:agy] 한글 출력 정상 수집 완료" in ln for ln in emitted_logs))
             self.assertFalse(captured_temp_dir[0].exists())
+
+            # get_logs 경량 API 응답 형식 확인
+            log_payload = api.get_logs()
+            self.assertIn("logs", log_payload)
+            self.assertIn("cliStatus", log_payload)
+            self.assertEqual(log_payload["cliStatus"]["runningCount"], 0)
 
     def test_cli_missing_and_invalid_workdir_errors(self) -> None:
         """CLI 미설치·미지원 수신자·잘못된 작업 폴더에서 조용히 실패하지 않고 안내 메시지를 반환한다."""
@@ -766,7 +828,7 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             def _fake_which(name: str) -> str | None:
                 return f"C:\\FakeBin\\{name}.exe"
 
-            def _fake_spawn(_cmd: list[str], cwd: str = "", creationflags: int = 0) -> _FakeProc:
+            def _fake_spawn(_cmd: list[str], **_kwargs: Any) -> _FakeProc:
                 idx = len(procs)
                 p = _FakeProc(pid=0, gate=gates[idx], rc=rcs[idx])
                 procs.append(p)
@@ -814,6 +876,115 @@ class TestHybridLaptopTaskManager(unittest.TestCase):
             self.assertEqual(killed, 1)
             self.assertTrue(procs[2].terminated)
             self.assertEqual(mgr.running_count(), 0)
+
+    def test_cli_real_hidden_background_streaming_and_shutdown(self) -> None:
+        """실제 숨김 PowerShell 프로세스로 백그라운드 출력 실시간 수집과 앱 종료 시 즉시 프로세스 트리 종료를 검증한다."""
+        import shutil
+        import time
+
+        if sys.platform != "win32":
+            return
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            inbox = vault / "00 요청함"
+            work_dir = root / "work"
+            hist_path = root / "history.json"
+            inbox.mkdir(parents=True)
+            work_dir.mkdir(parents=True)
+
+            # 1) 출력 스트리밍용 더미 CLI (.ps1)
+            echo_cli = root / "fake_agy.ps1"
+            echo_cli.write_text(
+                'Write-Output "백그라운드 1단계 진행중"\n'
+                'Write-Output "백그라운드 2단계 완료"\n'
+                "exit 0\n",
+                encoding="utf-8-sig",
+            )
+            # 2) 장기 실행 더미 CLI (.ps1) - 앱 종료 시 잔여 프로세스 없이 종료되는지 검증
+            sleep_cli = root / "fake_claude.ps1"
+            sleep_cli.write_text(
+                'Write-Output "장기 백그라운드 작업 시작"\n'
+                "Start-Sleep -Seconds 30\n",
+                encoding="utf-8-sig",
+            )
+
+            today = datetime.now().strftime("%Y%m%d")
+            req_echo = inbox / f"{today}-1628-뮤이-agy-laptop-실제백그라운드출력.md"
+            req_sleep = inbox / f"{today}-1629-뮤이-claude-code-laptop-종료시강제정리.md"
+            write_utf8(
+                req_echo,
+                "---\ntype: 요청\nfrom: 뮤이\nto: agy-laptop\nstatus: 대기\ncreated: 2026-12-15 16:28\n---\n\n## 요청\n- 할 일: 실제 백그라운드 출력 검증\n",
+            )
+            write_utf8(
+                req_sleep,
+                "---\ntype: 요청\nfrom: 뮤이\nto: claude-code-laptop\nstatus: 대기\ncreated: 2026-12-15 16:29\n---\n\n## 요청\n- 할 일: 앱 종료 시 백그라운드 프로세스 즉시 종료 검증\n",
+            )
+
+            real_ps = shutil.which("powershell.exe") or "powershell.exe"
+
+            def _which(name: str) -> str | None:
+                if name == "agy":
+                    return str(echo_cli)
+                if name == "claude":
+                    return str(sleep_cli)
+                if name in {"powershell.exe", "powershell"}:
+                    return real_ps
+                return None
+
+            api = DashboardAPI(history_path=hist_path, config_path=root / "config.json")
+            api.cli_manager = CliProcessManager(
+                on_log=api._append_log,
+                on_change=api._on_cli_state_change,
+                on_output=api._on_cli_output,
+                which_fn=_which,
+            )
+            api.cfg["vault"] = str(vault)
+            api.cfg["inbox"] = str(inbox)
+            api.cfg["workDir"] = str(work_dir)
+            api.watcher.update_config(api.cfg)
+            api.get_state("laptop_pending")
+
+            # 실제 숨김 프로세스 실행 및 출력 수집 검증
+            r_echo = api.start_cli_task(str(req_echo), str(work_dir))
+            self.assertTrue(r_echo["ok"], msg=r_echo)
+            deadline = time.perf_counter() + 12.0
+            while api.cli_manager.is_running(req_echo) and time.perf_counter() < deadline:
+                time.sleep(0.05)
+
+            info = api.cli_manager.get_run_info(req_echo)
+            assert info is not None
+            self.assertEqual(info["state"], "exited")
+            self.assertEqual(info["exitCode"], 0)
+            out_lines = api.cli_manager.get_run_output(req_echo)
+            self.assertTrue(any("백그라운드 1단계 진행중" in ln for ln in out_lines), msg=out_lines)
+            self.assertTrue(any("백그라운드 2단계 완료" in ln for ln in out_lines), msg=out_lines)
+            logs_snap = api.get_logs()["logs"]
+            self.assertTrue(any("[CLI:agy] 백그라운드 2단계 완료" in ln for ln in logs_snap), msg=logs_snap)
+
+            # 장기 백그라운드 프로세스 시작 후 앱 종료(shutdown) 시 즉시 정리 확인
+            r_sleep = api.start_cli_task(str(req_sleep), str(work_dir))
+            self.assertTrue(r_sleep["ok"], msg=r_sleep)
+            sleep_pid = int(r_sleep["cliRun"]["pid"])
+            self.assertGreater(sleep_pid, 0)
+            time.sleep(0.4)
+            killed = api.shutdown()
+            self.assertEqual(killed, 1)
+            self.assertEqual(api.cli_manager.running_count(), 0)
+            # OS 프로세스 테이블에서 실제로 사라졌는지 확인
+            chk = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"(Get-Process -Id {sleep_pid} -ErrorAction SilentlyContinue | Measure-Object).Count",
+                ],
+                capture_output=True,
+                text=True,
+                creationflags=CREATE_NO_WINDOW,
+            )
+            self.assertEqual(chk.stdout.strip(), "0")
 
     def test_shortcut_settings_validation_persistence_and_last_mode(self) -> None:
         """작업 실행 단축키 충돌 거부·단일 문자 거부·설정 저장/복원·마지막 실행 방식 자동 기록을 검증한다."""
