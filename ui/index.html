@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>노트북 작업 관리 · Liquid Glass</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 리퀴드 글래스 깊이감을 만드는 경량 앰비언트 메쉬 배경 (GPU 블러 레이어 0개) -->
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- 1. 상단 플로팅 글래스 헤더 -->
+    <header class="glass-header glass-surface">
+      <div class="header-left">
+        <div class="brand-badge" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="24" height="24" fill="none">
+            <rect x="4" y="6" width="22" height="19" rx="6" fill="rgba(255,255,255,0.42)" stroke="rgba(255,255,255,0.88)" stroke-width="1.5"/>
+            <rect x="8" y="10" width="21" height="18" rx="6" fill="rgba(255,255,255,0.92)"/>
+            <circle cx="13.5" cy="16" r="2" fill="#007AFF"/>
+            <rect x="17.5" y="14.6" width="8.5" height="2.8" rx="1.4" fill="#1E3A8A" fill-opacity="0.65"/>
+            <circle cx="13.5" cy="21.5" r="2" fill="#16A34A"/>
+            <rect x="17.5" y="20.1" width="6.2" height="2.8" rx="1.4" fill="#1E3A8A" fill-opacity="0.38"/>
+            <circle cx="27" cy="26" r="6.5" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.6"/>
+            <path d="M24.2 26.2L26.1 28.1L29.8 24.1" stroke="#FFFFFF" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-row">
+            <h1>노트북 작업 관리</h1>
+            <span class="queue-pill" id="queuePill">laptop 큐</span>
+            <span class="hybrid-pill">하이브리드</span>
+          </div>
+          <p class="brand-sub">GUI(네이티브 앱) · CLI(보이는 터미널) 선택 실행 · 열림 중 완료 자동 감지 및 볼트 업로드</p>
+        </div>
+      </div>
+
+      <nav class="segmented-nav" role="tablist" aria-label="화면 전환">
+        <button class="seg-btn active" data-tab="dashboard" role="tab" aria-selected="true">
+          요청함 현황판
+        </button>
+        <button class="seg-btn" data-tab="history" role="tab" aria-selected="false">
+          작업 이력 <span class="seg-count" id="historyCountBadge">0</span>
+        </button>
+      </nav>
+
+      <div class="header-right">
+        <button class="update-pill-btn" id="updateBadgeBtn" hidden title="새 버전 업데이트 정보 보기">
+          <span class="update-dot" aria-hidden="true"></span>
+          <span id="updateBadgeText">새 버전</span>
+        </button>
+        <div class="watcher-pill idle" id="watcherPill" title="창이 닫히면 완전 종료됩니다">
+          <span class="pulse-dot"></span>
+          <span id="watcherPillText">감지 휴면</span>
+        </div>
+        <span class="sync-stamp" id="syncStamp">동기화 전</span>
+        <button class="glass-btn icon-only" id="guideBtn" title="초기 설정 및 사용 가이드" aria-label="사용 가이드">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M9.5 9.5a2.6 2.6 0 0 1 5 .8c0 1.7-2.5 2.1-2.5 3.7"/>
+            <circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button class="glass-btn icon-only" id="themeToggleBtn" title="라이트 / 다크 글래스 전환" aria-label="테마 전환">
+          <svg class="ico" id="themeIconSvg" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 3a9 9 0 0 0 0 18V3z" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <button class="glass-btn primary-soft" id="refreshBtn" title="요청함 새로고침 (F5)">
+          <svg class="ico btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+            <polyline points="21 3 21 9 15 9"/>
+          </svg>
+          <span>새로고침</span>
+          <kbd class="kbd-hint">F5</kbd>
+        </button>
+        <button class="glass-btn" id="settingsBtn" title="로컬 경로 및 앱 설정">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+          </svg>
+          <span>설정</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- 인라인 연결/오류 복구 배너 (드라이브 미연결·경로 오류 시 표시) -->
+    <div class="error-banner glass-surface" id="errorBanner" role="alert" hidden>
+      <div class="error-banner-left">
+        <span class="error-banner-ico" aria-hidden="true">
+          <svg class="ico" viewBox="0 0 24 24">
+            <path d="M10.3 3.9L1.8 18.4A2 2 0 0 0 3.5 21h17a2 2 0 0 0 1.7-2.6L13.7 3.9a2 2 0 0 0-3.4 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <circle cx="12" cy="17" r="0.8" fill="currentColor" stroke="none"/>
+          </svg>
+        </span>
+        <div class="error-banner-copy">
+          <strong id="errorBannerTitle">요청함 폴더에 연결할 수 없습니다</strong>
+          <span id="errorBannerMsg">Google Drive가 실행 중인지 확인하거나 설정에서 폴더 경로를 지정하세요.</span>
+        </div>
+      </div>
+      <div class="error-banner-actions">
+        <button class="glass-btn sm" id="errorOpenSettingsBtn">경로 설정 열기</button>
+        <button class="glass-btn sm primary-soft" id="errorRetryBtn">다시 연결 시도</button>
+      </div>
+    </div>
+
+    <!-- 새 버전 업데이트 안내 배너 (GitHub Releases 공개 API 확인 결과) -->
+    <div class="update-banner glass-surface" id="updateBanner" role="status" hidden>
+      <div class="update-banner-left">
+        <span class="update-banner-ico" aria-hidden="true">
+          <svg class="ico" viewBox="0 0 24 24">
+            <path d="M12 3v12"/>
+            <polyline points="7 10 12 15 17 10"/>
+            <path d="M5 20h14"/>
+          </svg>
+        </span>
+        <div class="update-banner-copy">
+          <strong id="updateBannerTitle">새 버전이 출시되었습니다</strong>
+          <span id="updateBannerMsg">업데이트 상세에서 변경 사항과 수동 교체 순서를 확인하세요.</span>
+        </div>
+      </div>
+      <div class="update-banner-actions">
+        <button class="glass-btn sm" id="updateBannerDetailBtn">상세 보기</button>
+        <button class="glass-btn sm primary-soft" id="updateBannerDownloadBtn">다운로드</button>
+        <button class="glass-btn icon-only sm" id="updateBannerDismissBtn" title="이번 실행에서 배너 닫기" aria-label="배너 닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- 2. 요청함 현황판 뷰 -->
+    <main class="view-pane active" id="dashboardView">
+      <!-- 상단 인터랙티브 큐 / 엔진 현황 카드 -->
+      <section class="queue-grid" id="queueGrid" aria-label="엔진 및 감시 현황"></section>
+
+      <!-- 하단 2단 인터랙티브 워크스페이스 -->
+      <section class="workspace-split">
+        <!-- 좌측: 요청 스트림 -->
+        <aside class="glass-surface list-panel">
+          <div class="panel-head">
+            <div class="filter-row">
+              <select class="glass-select" id="filterSelect" aria-label="요청 필터">
+                <option value="laptop_pending">노트북 대기·진행 (기본)</option>
+                <option value="laptop_all">노트북 전체</option>
+                <option value="all_pending">전체 대기·진행</option>
+                <option value="all_recent">최근 요청 전체</option>
+              </select>
+              <div class="chip-group" id="engineChips">
+                <button class="chip active" data-engine="all">전체</button>
+                <button class="chip" data-engine="agy">agy</button>
+                <button class="chip" data-engine="claude">Claude</button>
+              </div>
+            </div>
+            <div class="search-box">
+              <span class="search-ico" aria-hidden="true">
+                <svg class="ico sm" viewBox="0 0 24 24">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="20" y1="20" x2="16.2" y2="16.2"/>
+                </svg>
+              </span>
+              <input type="text" id="searchInput" placeholder="제목, 파일명, 보낸이 검색" autocomplete="off" />
+              <kbd class="search-kbd" id="searchKbdHint">Ctrl+K</kbd>
+              <button class="clear-search" id="clearSearchBtn" aria-label="검색어 지우기" hidden>
+                <svg class="ico sm" viewBox="0 0 24 24">
+                  <line x1="18" y1="6" x2="6" y2="18"/>
+                  <line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="request-list" id="requestList" role="listbox" aria-label="요청 목록"></div>
+
+          <div class="panel-foot" id="listFooter">동기화 준비 중</div>
+        </aside>
+
+        <!-- 우측: 상세 + 하이브리드 실행 보조 + 활동 로그 -->
+        <section class="detail-column">
+          <!-- 요청 상세 카드 -->
+          <article class="glass-surface detail-card">
+            <div class="detail-top">
+              <div class="detail-heading">
+                <h2 id="detailTitle">요청을 선택하세요</h2>
+                <div class="meta-pills" id="detailMetaPills"></div>
+              </div>
+              <div class="detail-actions">
+                <button class="glass-btn sm" id="openReqFileBtn" disabled>
+                  <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
+                    <polyline points="14 2 14 8 20 8"/>
+                  </svg>
+                  <span>요청 파일 열기</span>
+                </button>
+              </div>
+            </div>
+            <div class="detail-body-wrap" id="detailBodyWrap">
+              <pre class="detail-body" id="detailBody">왼쪽 목록에서 요청을 선택하면 원문과 작업 시작 보조가 표시됩니다.</pre>
+            </div>
+          </article>
+
+          <!-- 하이브리드 작업 시작 보조 컨트롤 덱 -->
+          <section class="glass-surface control-deck">
+            <div class="control-row">
+              <div class="tool-switcher">
+                <span class="field-label">네이티브 앱</span>
+                <div class="segmented-mini" id="toolSwitcher">
+                  <button class="seg-mini-btn active" data-tool="agy">
+                    <span class="dot blue"></span> Antigravity (agy)
+                  </button>
+                  <button class="seg-mini-btn" data-tool="claude">
+                    <span class="dot coral"></span> Claude
+                  </button>
+                </div>
+              </div>
+              <div class="toggle-group">
+                <label class="glass-toggle">
+                  <input type="checkbox" id="autoAlertToggle" checked />
+                  <span>알림 자동 업로드</span>
+                </label>
+                <label class="glass-toggle">
+                  <input type="checkbox" id="autoLogToggle" checked />
+                  <span>볼트 기록 반영</span>
+                </label>
+                <label class="glass-toggle">
+                  <input type="checkbox" id="openAppToggle" checked />
+                  <span>시작 시 앱 열기</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="control-row workdir-row">
+              <span class="field-label">작업 폴더</span>
+              <input type="text" class="glass-input flex-1" id="workDirInput" placeholder="로컬 작업 폴더 경로" />
+              <button class="glass-btn sm" id="pickWorkDirBtn">폴더 선택</button>
+              <button class="glass-btn sm" id="openWorkDirBtn">탐색기 열기</button>
+            </div>
+
+            <div class="cli-notice-bar" id="cliNoticeBar" role="status" hidden>
+              <div class="cli-notice-copy">
+                <span class="cli-notice-ico" id="cliNoticeIcon" aria-hidden="true"></span>
+                <span class="cli-notice-text" id="cliNoticeText"></span>
+              </div>
+              <button class="glass-btn xs primary-soft" id="cliFallbackGuiBtn" hidden>GUI로 시작</button>
+            </div>
+
+            <div class="control-row action-row">
+              <button class="glass-btn cta" id="startTaskBtn" title="프롬프트 복사 + 네이티브 앱 열기 (Ctrl+Enter)">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>GUI로 시작 (복사 + 앱 열기)</span>
+                <kbd class="kbd-hint btn-kbd" id="startGuiKbd">Ctrl+Enter</kbd>
+              </button>
+              <button class="glass-btn cli-cta" id="startCliBtn" title="수신자(to:)에 맞는 CLI를 보이는 터미널 창에서 직접 실행">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <polyline points="4 17 10 11 4 5"/>
+                  <line x1="12" y1="19" x2="20" y2="19"/>
+                </svg>
+                <span id="startCliBtnLabel">CLI로 시작</span>
+                <kbd class="kbd-hint btn-kbd" id="startCliKbd" hidden>Ctrl+Enter</kbd>
+              </button>
+              <button class="glass-btn danger-soft" id="stopCliBtn" hidden title="이 요청의 실행 중인 CLI 프로세스 중지">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
+                </svg>
+                <span>CLI 중지</span>
+              </button>
+              <button class="glass-btn" id="copyPromptBtn">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span class="btn-label">프롬프트 복사</span>
+              </button>
+              <button class="glass-btn" id="launchAppBtn">
+                <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  <polyline points="15 3 21 3 21 9"/>
+                  <line x1="10" y1="14" x2="21" y2="3"/>
+                </svg>
+                <span>네이티브 앱 열기</span>
+              </button>
+              <button class="glass-btn subtle" id="manualCompleteBtn" title="파일 수정 없이 채팅으로 끝냈을 때 수동 완료 보정">수동 완료</button>
+              <button class="glass-btn danger-soft" id="untrackBtn" disabled>추적 해제</button>
+            </div>
+          </section>
+
+          <!-- 실시간 활동 로그 -->
+          <section class="glass-surface log-card">
+            <div class="log-head">
+              <span class="log-title">자동 완료 감지 및 업로드 로그</span>
+              <div class="log-head-actions">
+                <button class="glass-btn xs" id="copyLogBtn">복사</button>
+                <button class="glass-btn xs" id="clearLogBtn">지우기</button>
+              </div>
+            </div>
+            <div class="log-box" id="logBox"></div>
+          </section>
+        </section>
+      </section>
+    </main>
+
+    <!-- 3. 작업 이력 뷰 -->
+    <main class="view-pane" id="historyView">
+      <section class="kpi-strip" id="historyKpiStrip"></section>
+      <section class="history-split">
+        <aside class="glass-surface list-panel">
+          <div class="panel-head simple">
+            <h3>자동 업로드 완료 이력</h3>
+            <span class="muted-text" id="historySubLabel">최근 200건 보관</span>
+          </div>
+          <div class="request-list" id="historyList"></div>
+        </aside>
+
+        <article class="glass-surface detail-card history-detail-card">
+          <div class="detail-top">
+            <div class="detail-heading">
+              <h2 id="histDetailTitle">이력 항목을 선택하세요</h2>
+              <div class="meta-pills" id="histDetailMeta"></div>
+            </div>
+            <div class="detail-actions">
+              <button class="glass-btn sm" id="histOpenReqBtn" disabled>요청 파일 열기</button>
+              <button class="glass-btn sm" id="histOpenAlertBtn" disabled>알림 파일 열기</button>
+            </div>
+          </div>
+          <div class="detail-body-wrap">
+            <pre class="detail-body" id="histDetailBody">자동 감지로 업로드된 작업의 소요 시간, 감지 경로, 알림 파일, 볼트 기록 위치가 여기에 표시됩니다.</pre>
+          </div>
+        </article>
+      </section>
+    </main>
+  </div>
+
+  <!-- 첫 실행 온보딩 위자드 모달 -->
+  <div class="modal-backdrop" id="onboardingModal" hidden>
+    <div class="glass-surface modal-sheet onboarding-sheet" role="dialog" aria-modal="true" aria-labelledby="onbTitle">
+      <div class="modal-head">
+        <div class="onb-head-brand">
+          <div class="brand-badge sm" aria-hidden="true">
+            <svg viewBox="0 0 36 36" width="18" height="18" fill="none">
+              <rect x="4" y="6" width="22" height="19" rx="6" fill="rgba(255,255,255,0.45)" stroke="rgba(255,255,255,0.9)" stroke-width="1.5"/>
+              <rect x="8" y="10" width="21" height="18" rx="6" fill="rgba(255,255,255,0.94)"/>
+              <circle cx="27" cy="26" r="6.5" fill="#16A34A" stroke="#FFFFFF" stroke-width="1.6"/>
+              <path d="M24.2 26.2L26.1 28.1L29.8 24.1" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <h3 id="onbTitle">노트북 작업 관리 시작하기</h3>
+            <span class="muted-text" id="onbStepCounter">1 / 3 단계</span>
+          </div>
+        </div>
+        <button class="glass-btn icon-only sm" id="closeOnboardingBtn" aria-label="온보딩 닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+
+      <div class="onb-progress" aria-hidden="true">
+        <span class="onb-dot active" data-step-dot="0"></span>
+        <span class="onb-dot" data-step-dot="1"></span>
+        <span class="onb-dot" data-step-dot="2"></span>
+      </div>
+
+      <div class="modal-body onb-body">
+        <!-- Step 1: 하이브리드 원칙 -->
+        <section class="onb-step active" data-onb-step="0">
+          <p class="onb-lead">노트북 배터리와 안정성을 지키면서 데스크탑 수준의 요청함 현황판을 제공합니다.</p>
+          <div class="onb-feature-grid">
+            <div class="onb-feature-card">
+              <div class="onb-feat-ico blue">
+                <svg class="ico" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              </div>
+              <strong>GUI · CLI 자유 선택 실행</strong>
+              <p>프롬프트 복사 + 네이티브 앱으로 여는 'GUI로 시작'과, 보이는 터미널에서 바로 실행하는 'CLI로 시작'(agy·claude-code·codex)을 그때그때 선택합니다.</p>
+            </div>
+            <div class="onb-feature-card">
+              <div class="onb-feat-ico green">
+                <svg class="ico" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
+              </div>
+              <strong>완료 자동 감지 및 업로드</strong>
+              <p>창이 열려 있는 동안 파일 변경을 감지해 작업 시간, 뮤이 앞 알림, 볼트 작업 기록을 자동으로 반영합니다.</p>
+            </div>
+            <div class="onb-feature-card">
+              <div class="onb-feat-ico amber">
+                <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/></svg>
+              </div>
+              <strong>백그라운드 상시 실행 없음</strong>
+              <p>추적 중인 작업이 없으면 감지 휴면(CPU 0%)이며, 창을 닫는 즉시 프로세스가 완전히 종료됩니다.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 2: 환경 자동 점검 -->
+        <section class="onb-step" data-onb-step="1">
+          <p class="onb-lead">현재 노트북의 볼트·요청함 경로와 네이티브 앱 연결 상태를 확인했습니다.</p>
+          <div class="env-check-list" id="onbEnvList"></div>
+          <div class="form-grid onb-quick-paths">
+            <label>요청함 폴더</label>
+            <div class="input-with-btn">
+              <input type="text" class="glass-input" id="onbInboxInput" placeholder="예: G:\내 드라이브\MyVault\00 요청함" />
+              <button class="glass-btn sm" data-pick-folder="onbInboxInput">선택</button>
+            </div>
+            <label>기본 작업 폴더</label>
+            <div class="input-with-btn">
+              <input type="text" class="glass-input" id="onbWorkDirInput" />
+              <button class="glass-btn sm" data-pick-folder="onbWorkDirInput">선택</button>
+            </div>
+          </div>
+          <p class="modal-hint">경로를 바꾸면 바로 반영되며, 세부 앱 경로는 상단 설정에서 언제든 수정할 수 있습니다.</p>
+        </section>
+
+        <!-- Step 3: 일상 흐름 & 단축키 -->
+        <section class="onb-step" data-onb-step="2">
+          <p class="onb-lead">작업 표시줄에 고정해 두고 필요할 때만 열어 아래 3단계로 사용하세요.</p>
+          <ol class="onb-flow-list">
+            <li><strong>요청 선택</strong> — 왼쪽 목록에서 노트북 요청을 클릭해 원문과 작업 폴더를 확인합니다.</li>
+            <li><strong>GUI 또는 CLI로 시작</strong> — <strong>GUI로 시작</strong>은 프롬프트 복사 후 네이티브 앱을 열어 <kbd class="kbd-inline">Ctrl+V</kbd>로 진행하고, <strong>CLI로 시작</strong>은 보이는 터미널 창에서 프롬프트를 바로 전달해 실행합니다.</li>
+            <li><strong>자동 업로드 후 종료</strong> — 완료가 감지되면 알림과 볼트 기록이 자동 업로드됩니다. 끝나면 창을 닫으세요.</li>
+          </ol>
+          <div class="shortcut-strip">
+            <span><kbd class="kbd-inline" id="onbStartShortcutKbd">Ctrl+Enter</kbd> 작업 실행</span>
+            <span><kbd class="kbd-inline">F5</kbd> 요청함 새로고침</span>
+            <span><kbd class="kbd-inline">Ctrl+K</kbd> 검색 포커스</span>
+            <span><kbd class="kbd-inline">↑</kbd> <kbd class="kbd-inline">↓</kbd> 요청 이동</span>
+            <span><kbd class="kbd-inline">Esc</kbd> 창 닫기</span>
+          </div>
+        </section>
+      </div>
+
+      <div class="modal-foot onb-foot">
+        <button class="glass-btn subtle" id="onbSkipBtn">건너뛰기</button>
+        <div class="onb-foot-right">
+          <button class="glass-btn" id="onbPrevBtn" hidden>이전</button>
+          <button class="glass-btn cta sm" id="onbNextBtn">다음</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 설정 모달 -->
+  <div class="modal-backdrop" id="settingsModal" hidden>
+    <div class="glass-surface modal-sheet" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+      <div class="modal-head">
+        <div class="modal-head-title">
+          <h3 id="settingsTitle">노트북 작업 관리 설정</h3>
+          <span class="version-tag" id="aboutVersionTag">v2.3.0</span>
+        </div>
+        <button class="glass-btn icon-only sm" id="closeSettingsBtn" aria-label="설정 닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label>볼트 폴더</label>
+          <div class="input-with-btn">
+            <input type="text" class="glass-input" id="cfgVault" />
+            <button class="glass-btn sm" data-pick-folder="cfgVault">선택</button>
+          </div>
+
+          <label>요청함 폴더 (00 요청함)</label>
+          <div class="input-with-btn">
+            <input type="text" class="glass-input" id="cfgInbox" />
+            <button class="glass-btn sm" data-pick-folder="cfgInbox">선택</button>
+          </div>
+
+          <label>기본 로컬 작업 폴더</label>
+          <div class="input-with-btn">
+            <input type="text" class="glass-input" id="cfgWorkDir" />
+            <button class="glass-btn sm" data-pick-folder="cfgWorkDir">선택</button>
+          </div>
+
+          <label>노트북 전용 큐 (q1~q3 금지)</label>
+          <input type="text" class="glass-input" id="cfgQueueName" placeholder="laptop" />
+
+          <label>Antigravity 앱 경로 / AppID</label>
+          <div class="input-with-btn">
+            <input type="text" class="glass-input" id="cfgAgyPath" />
+            <button class="glass-btn sm" data-pick-file="cfgAgyPath">찾기</button>
+          </div>
+
+          <label>Claude 앱 경로 / AppID</label>
+          <div class="input-with-btn">
+            <input type="text" class="glass-input" id="cfgClaudePath" />
+            <button class="glass-btn sm" data-pick-file="cfgClaudePath">찾기</button>
+          </div>
+
+          <label>완료 감지 주기 (초)</label>
+          <input type="number" step="0.5" min="1" class="glass-input" id="cfgWatchInterval" />
+
+          <label>요청함 조회 기간 (일)</label>
+          <input type="number" step="1" min="1" class="glass-input" id="cfgLookbackDays" />
+
+          <label>작업 실행 단축키 (앱 내부)</label>
+          <div class="shortcut-control">
+            <kbd class="shortcut-badge" id="cfgStartShortcutBadge">Ctrl+Enter</kbd>
+            <button type="button" class="glass-btn sm primary-soft" id="captureShortcutBtn">키 변경</button>
+            <button type="button" class="glass-btn sm subtle" id="resetShortcutBtn" title="기본값(Ctrl+Enter)으로 되돌리기">기본값(Ctrl+Enter)</button>
+          </div>
+
+          <label for="cfgShortcutStartMode">단축키 실행 방식</label>
+          <select class="glass-select" id="cfgShortcutStartMode">
+            <option value="last">마지막으로 쓴 방식 (기본 · 미사용 시 GUI)</option>
+            <option value="gui">GUI로 시작</option>
+            <option value="cli">CLI로 시작</option>
+          </select>
+        </div>
+        <div class="shortcut-summary-bar" id="shortcutSummaryBar">
+          <span class="shortcut-summary-text" id="cfgShortcutSummary">현재 설정: Ctrl+Enter · 마지막으로 쓴 방식 (현재: GUI로 시작)</span>
+          <span class="shortcut-status" id="cfgShortcutStatus" hidden></span>
+        </div>
+        <div class="update-settings-card" id="updateSettingsCard">
+          <div class="update-settings-top">
+            <div class="update-settings-copy">
+              <strong id="cfgUpdateHeadline">앱 업데이트 (GitHub Releases)</strong>
+              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.3.0 · 아직 확인하지 않았습니다.</span>
+            </div>
+            <div class="update-settings-actions">
+              <button type="button" class="glass-btn sm" id="openUpdateModalFromSettingsBtn" hidden>새 버전 보기</button>
+              <button type="button" class="glass-btn sm primary-soft" id="checkUpdatesBtn">업데이트 확인</button>
+            </div>
+          </div>
+          <label class="glass-toggle update-auto-toggle">
+            <input type="checkbox" id="cfgAutoCheckUpdates" checked />
+            <span>앱 시작 시 최신 업데이트 자동 확인 (하루 1회 캐시 · 백그라운드 폴링 없음)</span>
+          </label>
+        </div>
+        <p class="modal-hint">스토어/MSIX 앱은 <code>shell:AppsFolder\...</code> 형식을 유지하면 바로 실행됩니다. 비밀키·토큰은 저장하지 않으며 민감 노트(🔒)는 자동으로 제외됩니다.</p>
+      </div>
+      <div class="modal-foot modal-foot-split">
+        <button class="glass-btn subtle sm" id="reopenOnboardingBtn">초기 설정 가이드 다시 보기</button>
+        <div class="modal-foot-right">
+          <button class="glass-btn" id="cancelSettingsBtn">취소</button>
+          <button class="glass-btn cta sm" id="saveSettingsBtn">저장</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 수동 완료 보정 모달 -->
+  <div class="modal-backdrop" id="manualModal" hidden>
+    <div class="glass-surface modal-sheet narrow" role="dialog" aria-modal="true" aria-labelledby="manualTitle">
+      <div class="modal-head">
+        <h3 id="manualTitle">수동 완료 보정 및 자동 업로드</h3>
+        <button class="glass-btn icon-only sm" id="closeManualBtn" aria-label="닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-hint">네이티브 채팅에서 파일을 직접 수정하지 않고 끝냈을 때 사용합니다. 확인을 누르면 상태·시간·알림·볼트 작업 기록을 즉시 업로드합니다.</p>
+        <div class="form-stack">
+          <label>최종 상태</label>
+          <select class="glass-select" id="manualStatusSelect">
+            <option value="완료">완료</option>
+            <option value="확인필요">확인필요</option>
+            <option value="실패">실패</option>
+          </select>
+          <label>한 줄 결과 메모 (선택)</label>
+          <textarea class="glass-textarea" id="manualNoteInput" rows="3" placeholder="예: 네이티브 앱에서 분석 및 정리 완료"></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="glass-btn" id="cancelManualBtn">취소</button>
+        <button class="glass-btn cta sm" id="confirmManualBtn">완료 업로드</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 데스크탑 큐 충돌 확인 모달 -->
+  <div class="modal-backdrop" id="confirmModal" hidden>
+    <div class="glass-surface modal-sheet narrow" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <div class="modal-head">
+        <h3 id="confirmTitle">데스크탑 큐 충돌 주의</h3>
+        <button class="glass-btn icon-only sm" id="closeConfirmBtn" aria-label="닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="confirmMessage" class="modal-hint">이 요청은 데스크탑 감시자(q1~q3)가 집어갈 수 있는 대상입니다. 그래도 노트북 전용 큐로 시작하시겠습니까?</p>
+      </div>
+      <div class="modal-foot">
+        <button class="glass-btn" id="cancelConfirmBtn">취소</button>
+        <button class="glass-btn cta sm" id="okConfirmBtn">그래도 시작</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 업데이트 상세 모달 -->
+  <div class="modal-backdrop" id="updateModal" hidden>
+    <div class="glass-surface modal-sheet" role="dialog" aria-modal="true" aria-labelledby="updateModalTitle">
+      <div class="modal-head">
+        <div class="modal-head-title">
+          <h3 id="updateModalTitle">앱 업데이트 정보</h3>
+          <span class="version-tag" id="updateModalVersionPill">v2.3.0</span>
+        </div>
+        <button class="glass-btn icon-only sm" id="closeUpdateModalBtn" aria-label="업데이트 창 닫기">
+          <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="update-modal-meta">
+          <strong id="updateModalReleaseName">최신 릴리스</strong>
+          <span class="muted-text" id="updateModalPublishedAt"></span>
+        </div>
+        <pre class="update-notes-box" id="updateModalNotes">릴리스 노트가 없습니다.</pre>
+        <div class="update-guide-box">
+          <strong>수동 교체 순서 (자동 덮어쓰기 없음)</strong>
+          <ol>
+            <li>아래 <strong>다운로드</strong> 버튼으로 최신 <code>.zip</code> 패키지를 브라우저에서 내려받습니다.</li>
+            <li>실행 중인 <strong>노트북 작업 관리</strong> 창을 완전히 닫습니다.</li>
+            <li>내려받은 <code>.zip</code>을 기존 설치 폴더에 압축 해제해 덮어씁니다 (<code>config.json</code>·<code>data/</code> 유지).</li>
+            <li><code>LaptopTaskManager.exe</code>를 다시 실행해 새 버전을 확인합니다.</li>
+          </ol>
+        </div>
+      </div>
+      <div class="modal-foot modal-foot-split">
+        <button class="glass-btn subtle sm" id="updateOpenReleaseBtn">GitHub 릴리스 페이지 열기</button>
+        <div class="modal-foot-right">
+          <button class="glass-btn" id="cancelUpdateModalBtn">닫기</button>
+          <button class="glass-btn cta sm" id="updateDownloadBtn">다운로드</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 플로팅 글래스 토스트 -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+
+  <script src="shortcuts.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

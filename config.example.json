@@ -1,0 +1,33 @@
+{
+  "vault": "G:\\My Drive\\MyVault",
+  "inbox": "G:\\My Drive\\MyVault\\00 요청함",
+  "workDir": "",
+  "queueName": "laptop",
+  "agyAppPath": "",
+  "claudeAppPath": "",
+  "watchIntervalSec": 4.0,
+  "lookbackDays": 14,
+  "autoCreateAlert": true,
+  "autoAppendWorkLog": true,
+  "openAppOnStart": true,
+  "autoCheckUpdates": true,
+  "updateCheckCache": {},
+  "onboardingDone": false,
+  "startShortcut": "Ctrl+Enter",
+  "shortcutStartMode": "last",
+  "lastStartMode": "",
+  "laptopTargets": [
+    "laptop",
+    "노트북",
+    "agy-laptop",
+    "claude-laptop",
+    "claude-code-laptop",
+    "codex-laptop"
+  ],
+  "laptopQueueTags": [
+    "laptop",
+    "노트북",
+    "nb",
+    "nb1"
+  ]
+}
