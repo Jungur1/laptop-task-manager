@@ -1723,6 +1723,77 @@ textarea:focus-visible,
   color: var(--text-secondary);
   font-weight: 600;
 }
+.shortcut-summary-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.shortcut-seq-fixed {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.shortcut-pending-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 13px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 122, 255, 0.34);
+  background: var(--accent-blue-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.shortcut-pending-bar[hidden] {
+  display: none;
+}
+.shortcut-pending-bar.mode-cli {
+  border-color: rgba(22, 163, 74, 0.38);
+  background: rgba(22, 163, 74, 0.12);
+}
+.shortcut-pending-copy {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.shortcut-pending-mode {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+  background: var(--accent-blue);
+}
+.shortcut-pending-bar.mode-cli .shortcut-pending-mode {
+  background: var(--accent-green);
+}
+.shortcut-pending-text {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.shortcut-pending-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.glass-btn.shortcut-armed {
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.32), 0 6px 16px rgba(0, 122, 255, 0.24);
+  transform: translateY(-1px);
+}
+.glass-btn.cli-cta.shortcut-armed {
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.34), 0 6px 16px rgba(22, 163, 74, 0.24);
+}
 .shortcut-status {
   font-size: 11.5px;
   line-height: 1.45;

@@ -14,9 +14,12 @@ from pathlib import Path
 from typing import Any, Dict
 
 from .shortcuts import (
+    DEFAULT_CLI_START_SHORTCUT,
+    DEFAULT_GUI_START_SHORTCUT,
     DEFAULT_SHORTCUT_START_MODE,
     DEFAULT_START_SHORTCUT,
     sanitize_last_start_mode,
+    sanitize_shortcut_pair,
     sanitize_shortcut_start_mode,
     sanitize_start_shortcut,
 )
@@ -97,6 +100,8 @@ def default_config() -> Dict[str, Any]:
         "autoCheckUpdates": True,
         "updateCheckCache": {},
         "onboardingDone": False,
+        "guiStartShortcut": DEFAULT_GUI_START_SHORTCUT,
+        "cliStartShortcut": DEFAULT_CLI_START_SHORTCUT,
         "startShortcut": DEFAULT_START_SHORTCUT,
         "shortcutStartMode": DEFAULT_SHORTCUT_START_MODE,
         "lastStartMode": "",
@@ -135,6 +140,12 @@ def load_config(path: Path | None = None) -> Dict[str, Any]:
         except Exception:
             pass
     cfg["queueName"] = sanitize_queue_name(str(cfg.get("queueName", LAPTOP_QUEUE_NAME)))
+    gui_sc, cli_sc = sanitize_shortcut_pair(
+        str(cfg.get("guiStartShortcut", DEFAULT_GUI_START_SHORTCUT)),
+        str(cfg.get("cliStartShortcut", DEFAULT_CLI_START_SHORTCUT)),
+    )
+    cfg["guiStartShortcut"] = gui_sc
+    cfg["cliStartShortcut"] = cli_sc
     cfg["startShortcut"] = sanitize_start_shortcut(str(cfg.get("startShortcut", DEFAULT_START_SHORTCUT)))
     cfg["shortcutStartMode"] = sanitize_shortcut_start_mode(
         str(cfg.get("shortcutStartMode", DEFAULT_SHORTCUT_START_MODE))
@@ -149,6 +160,12 @@ def save_config(cfg: Dict[str, Any], path: Path | None = None) -> Path:
     target = path or CONFIG_PATH
     clean = dict(cfg)
     clean["queueName"] = sanitize_queue_name(str(clean.get("queueName", LAPTOP_QUEUE_NAME)))
+    gui_sc, cli_sc = sanitize_shortcut_pair(
+        str(clean.get("guiStartShortcut", DEFAULT_GUI_START_SHORTCUT)),
+        str(clean.get("cliStartShortcut", DEFAULT_CLI_START_SHORTCUT)),
+    )
+    clean["guiStartShortcut"] = gui_sc
+    clean["cliStartShortcut"] = cli_sc
     clean["startShortcut"] = sanitize_start_shortcut(str(clean.get("startShortcut", DEFAULT_START_SHORTCUT)))
     clean["shortcutStartMode"] = sanitize_shortcut_start_mode(
         str(clean.get("shortcutStartMode", DEFAULT_SHORTCUT_START_MODE))

@@ -13,6 +13,8 @@
   "autoCheckUpdates": true,
   "updateCheckCache": {},
   "onboardingDone": false,
+  "guiStartShortcut": "Ctrl+G",
+  "cliStartShortcut": "Ctrl+C",
   "startShortcut": "Ctrl+Enter",
   "shortcutStartMode": "last",
   "lastStartMode": "",

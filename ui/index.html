@@ -246,21 +246,34 @@
               <button class="glass-btn xs primary-soft" id="cliFallbackGuiBtn" hidden>GUI로 시작</button>
             </div>
 
+            <div class="shortcut-pending-bar" id="shortcutPendingBar" role="status" aria-live="polite" hidden>
+              <div class="shortcut-pending-copy">
+                <span class="shortcut-pending-mode" id="shortcutPendingMode">GUI 실행 대기</span>
+                <span class="shortcut-pending-text" id="shortcutPendingText">Enter로 확정 · Esc로 취소 (3초 후 자동 해제)</span>
+              </div>
+              <div class="shortcut-pending-keys">
+                <kbd class="kbd-inline">Enter</kbd>
+                <span>확정</span>
+                <kbd class="kbd-inline">Esc</kbd>
+                <span>취소</span>
+              </div>
+            </div>
+
             <div class="control-row action-row">
-              <button class="glass-btn cta" id="startTaskBtn" title="프롬프트 복사 + 네이티브 앱 열기 (Ctrl+Enter)">
+              <button class="glass-btn cta" id="startTaskBtn" title="프롬프트 복사 + 네이티브 앱 열기 (Ctrl+G → Enter)">
                 <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
                   <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/>
                 </svg>
                 <span>GUI로 시작 (복사 + 앱 열기)</span>
-                <kbd class="kbd-hint btn-kbd" id="startGuiKbd">Ctrl+Enter</kbd>
+                <kbd class="kbd-hint btn-kbd" id="startGuiKbd">Ctrl+G → Enter</kbd>
               </button>
-              <button class="glass-btn cli-cta" id="startCliBtn" title="수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행하고 앱 안에서 로그 확인">
+              <button class="glass-btn cli-cta" id="startCliBtn" title="수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행 (Ctrl+C → Enter)">
                 <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
                   <polyline points="4 17 10 11 4 5"/>
                   <line x1="12" y1="19" x2="20" y2="19"/>
                 </svg>
                 <span id="startCliBtnLabel">CLI로 시작</span>
-                <kbd class="kbd-hint btn-kbd" id="startCliKbd" hidden>Ctrl+Enter</kbd>
+                <kbd class="kbd-hint btn-kbd" id="startCliKbd">Ctrl+C → Enter</kbd>
               </button>
               <button class="glass-btn danger-soft" id="stopCliBtn" hidden title="이 요청의 실행 중인 CLI 프로세스 중지">
                 <svg class="ico sm" viewBox="0 0 24 24" aria-hidden="true">
@@ -431,11 +444,12 @@
             <li><strong>자동 업로드 후 종료</strong> — 완료가 감지되면 알림과 볼트 기록이 자동 업로드됩니다. 끝나면 창을 닫으세요.</li>
           </ol>
           <div class="shortcut-strip">
-            <span><kbd class="kbd-inline" id="onbStartShortcutKbd">Ctrl+Enter</kbd> 작업 실행</span>
+            <span><kbd class="kbd-inline" id="onbGuiShortcutKbd">Ctrl+G → Enter</kbd> GUI 실행</span>
+            <span><kbd class="kbd-inline" id="onbCliShortcutKbd">Ctrl+C → Enter</kbd> CLI 실행</span>
             <span><kbd class="kbd-inline">F5</kbd> 요청함 새로고침</span>
             <span><kbd class="kbd-inline">Ctrl+K</kbd> 검색 포커스</span>
             <span><kbd class="kbd-inline">↑</kbd> <kbd class="kbd-inline">↓</kbd> 요청 이동</span>
-            <span><kbd class="kbd-inline">Esc</kbd> 창 닫기</span>
+            <span><kbd class="kbd-inline">Esc</kbd> 대기 취소 / 창 닫기</span>
           </div>
         </section>
       </div>
@@ -456,7 +470,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="settingsTitle">노트북 작업 관리 설정</h3>
-          <span class="version-tag" id="aboutVersionTag">v2.5.0</span>
+          <span class="version-tag" id="aboutVersionTag">v2.8.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeSettingsBtn" aria-label="설정 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -503,29 +517,32 @@
           <label>요청함 조회 기간 (일)</label>
           <input type="number" step="1" min="1" class="glass-input" id="cfgLookbackDays" />
 
-          <label>작업 실행 단축키 (앱 내부)</label>
+          <label>GUI 실행 단축키 (첫 키)</label>
           <div class="shortcut-control">
-            <kbd class="shortcut-badge" id="cfgStartShortcutBadge">Ctrl+Enter</kbd>
-            <button type="button" class="glass-btn sm primary-soft" id="captureShortcutBtn">키 변경</button>
-            <button type="button" class="glass-btn sm subtle" id="resetShortcutBtn" title="기본값(Ctrl+Enter)으로 되돌리기">기본값(Ctrl+Enter)</button>
+            <kbd class="shortcut-badge" id="cfgGuiShortcutBadge">Ctrl+G</kbd>
+            <span class="shortcut-seq-fixed" title="확정 키 Enter는 고정입니다">→ <kbd class="kbd-inline">Enter</kbd></span>
+            <button type="button" class="glass-btn sm primary-soft" id="captureGuiShortcutBtn">키 변경</button>
+            <button type="button" class="glass-btn sm subtle" id="resetGuiShortcutBtn" title="기본값(Ctrl+G)으로 되돌리기">기본값(Ctrl+G)</button>
           </div>
 
-          <label for="cfgShortcutStartMode">단축키 실행 방식</label>
-          <select class="glass-select" id="cfgShortcutStartMode">
-            <option value="last">마지막으로 쓴 방식 (기본 · 미사용 시 GUI)</option>
-            <option value="gui">GUI로 시작</option>
-            <option value="cli">CLI로 시작</option>
-          </select>
+          <label>CLI 실행 단축키 (첫 키)</label>
+          <div class="shortcut-control">
+            <kbd class="shortcut-badge" id="cfgCliShortcutBadge">Ctrl+C</kbd>
+            <span class="shortcut-seq-fixed" title="확정 키 Enter는 고정입니다">→ <kbd class="kbd-inline">Enter</kbd></span>
+            <button type="button" class="glass-btn sm primary-soft" id="captureCliShortcutBtn">키 변경</button>
+            <button type="button" class="glass-btn sm subtle" id="resetCliShortcutBtn" title="기본값(Ctrl+C)으로 되돌리기">기본값(Ctrl+C)</button>
+          </div>
         </div>
         <div class="shortcut-summary-bar" id="shortcutSummaryBar">
-          <span class="shortcut-summary-text" id="cfgShortcutSummary">현재 설정: Ctrl+Enter · 마지막으로 쓴 방식 (현재: GUI로 시작)</span>
+          <span class="shortcut-summary-text" id="cfgShortcutSummary">순차 입력 (확정 키 Enter 고정) · GUI: Ctrl+G → Enter · CLI: Ctrl+C → Enter</span>
+          <span class="shortcut-summary-note">첫 키 조합을 누른 뒤 Enter로 실행을 확정합니다(확정 키 Enter 고정 · Esc 또는 3초 경과 시 자동 취소). Ctrl+C는 텍스트가 선택돼 있거나 입력칸에 포커스가 있을 때 복사를 가로채지 않습니다.</span>
           <span class="shortcut-status" id="cfgShortcutStatus" hidden></span>
         </div>
         <div class="update-settings-card" id="updateSettingsCard">
           <div class="update-settings-top">
             <div class="update-settings-copy">
               <strong id="cfgUpdateHeadline">앱 업데이트 (GitHub Releases)</strong>
-              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.7.0 · 아직 확인하지 않았습니다.</span>
+              <span class="update-settings-status" id="cfgUpdateStatusText">현재 버전 v2.8.0 · 아직 확인하지 않았습니다.</span>
             </div>
             <div class="update-settings-actions">
               <button type="button" class="glass-btn sm" id="openUpdateModalFromSettingsBtn" hidden>새 버전 보기</button>
@@ -604,7 +621,7 @@
       <div class="modal-head">
         <div class="modal-head-title">
           <h3 id="updateModalTitle">앱 업데이트 정보</h3>
-          <span class="version-tag" id="updateModalVersionPill">v2.7.0</span>
+          <span class="version-tag" id="updateModalVersionPill">v2.8.0</span>
         </div>
         <button class="glass-btn icon-only sm" id="closeUpdateModalBtn" aria-label="업데이트 창 닫기">
           <svg class="ico sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>

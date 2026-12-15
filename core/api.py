@@ -29,11 +29,14 @@ from .config import (
     save_config,
 )
 from .shortcuts import (
+    DEFAULT_CLI_START_SHORTCUT,
+    DEFAULT_GUI_START_SHORTCUT,
     DEFAULT_SHORTCUT_START_MODE,
     DEFAULT_START_SHORTCUT,
     sanitize_last_start_mode,
     sanitize_shortcut_start_mode,
     validate_shortcut,
+    validate_shortcut_pair,
 )
 from .updater import (
     build_cached_result,
@@ -1191,6 +1194,26 @@ class DashboardAPI:
             return {"ok": False, "message": "감지 주기와 조회 기간은 숫자로 입력하세요."}
 
         new_cfg = dict(self.cfg)
+        if "guiStartShortcut" in payload or "cliStartShortcut" in payload:
+            raw_gui = (
+                str(payload.get("guiStartShortcut", "")).strip() or DEFAULT_GUI_START_SHORTCUT
+                if "guiStartShortcut" in payload
+                else str(new_cfg.get("guiStartShortcut", DEFAULT_GUI_START_SHORTCUT))
+            )
+            raw_cli = (
+                str(payload.get("cliStartShortcut", "")).strip() or DEFAULT_CLI_START_SHORTCUT
+                if "cliStartShortcut" in payload
+                else str(new_cfg.get("cliStartShortcut", DEFAULT_CLI_START_SHORTCUT))
+            )
+            pair_check = validate_shortcut_pair(raw_gui, raw_cli)
+            if not pair_check["ok"]:
+                return {
+                    "ok": False,
+                    "errorCode": pair_check.get("code", "INVALID_SHORTCUT"),
+                    "message": pair_check.get("message") or "유효하지 않은 단축키입니다.",
+                }
+            new_cfg["guiStartShortcut"] = pair_check["gui"]
+            new_cfg["cliStartShortcut"] = pair_check["cli"]
         if "startShortcut" in payload:
             raw_sc = str(payload.get("startShortcut", "")).strip() or DEFAULT_START_SHORTCUT
             sc_check = validate_shortcut(raw_sc)
@@ -1228,7 +1251,8 @@ class DashboardAPI:
         self.watcher.update_config(new_cfg)
         self._append_log(
             f"[설정 저장] 큐={new_cfg['queueName']} · 감지주기={watch_interval}초 · "
-            f"실행단축키={new_cfg.get('startShortcut', DEFAULT_START_SHORTCUT)}({new_cfg.get('shortcutStartMode', DEFAULT_SHORTCUT_START_MODE)})"
+            f"단축키=GUI:{new_cfg.get('guiStartShortcut', DEFAULT_GUI_START_SHORTCUT)}+Enter / "
+            f"CLI:{new_cfg.get('cliStartShortcut', DEFAULT_CLI_START_SHORTCUT)}+Enter"
         )
         return {"ok": True, "config": new_cfg, "message": "설정을 저장했습니다."}
 

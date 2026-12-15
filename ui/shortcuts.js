@@ -10,6 +10,10 @@
   "use strict";
 
   const DEFAULT_START_SHORTCUT = "Ctrl+Enter";
+  const DEFAULT_GUI_START_SHORTCUT = "Ctrl+G";
+  const DEFAULT_CLI_START_SHORTCUT = "Ctrl+C";
+  const CONFIRM_SHORTCUT_KEY = "Enter";
+  const PENDING_TIMEOUT_MS = 3000;
   const DEFAULT_SHORTCUT_START_MODE = "last";
 
   const RESERVED_SHORTCUTS = Object.freeze({
@@ -257,6 +261,114 @@
     };
   }
 
+  function validateShortcutPair(guiRaw, cliRaw) {
+    const guiCheck = validateShortcut(guiRaw);
+    if (!guiCheck.ok) {
+      return {
+        ok: false,
+        target: "gui",
+        code: guiCheck.code || "INVALID_KEY",
+        gui: "",
+        cli: "",
+        message: `GUI 실행 단축키 오류: ${guiCheck.message || "유효하지 않은 단축키입니다."}`,
+      };
+    }
+    const cliCheck = validateShortcut(cliRaw);
+    if (!cliCheck.ok) {
+      return {
+        ok: false,
+        target: "cli",
+        code: cliCheck.code || "INVALID_KEY",
+        gui: guiCheck.normalized,
+        cli: "",
+        message: `CLI 실행 단축키 오류: ${cliCheck.message || "유효하지 않은 단축키입니다."}`,
+      };
+    }
+    if (guiCheck.normalized === cliCheck.normalized) {
+      return {
+        ok: false,
+        target: "pair",
+        code: "DUPLICATE_SHORTCUT",
+        gui: guiCheck.normalized,
+        cli: cliCheck.normalized,
+        message: `GUI 실행 단축키와 CLI 실행 단축키에 같은 조합('${guiCheck.normalized}')을 설정할 수 없습니다. 서로 다른 첫 키 조합을 지정하세요.`,
+      };
+    }
+    return {
+      ok: true,
+      target: "",
+      code: "OK",
+      gui: guiCheck.normalized,
+      cli: cliCheck.normalized,
+      message: "",
+    };
+  }
+
+  function formatSequentialShortcut(prefixShortcut) {
+    const norm = normalizeShortcut(prefixShortcut) || String(prefixShortcut || "").trim();
+    return norm ? `${norm} → ${CONFIRM_SHORTCUT_KEY}` : CONFIRM_SHORTCUT_KEY;
+  }
+
+  function isModifierOnlyEvent(e) {
+    return Boolean(e && MODIFIER_KEYS.has(e.key || ""));
+  }
+
+  function isConfirmEnterEvent(e) {
+    if (!e) return false;
+    if (e.ctrlKey || e.altKey || e.shiftKey || e.metaKey) return false;
+    const key = e.key || "";
+    const code = e.code || "";
+    return key === "Enter" || code === "Enter" || code === "NumpadEnter";
+  }
+
+  function hasNonEmptySelection(selectionObj) {
+    if (!selectionObj) return false;
+    if (selectionObj.isCollapsed === true) return false;
+    try {
+      const text = typeof selectionObj.toString === "function" ? String(selectionObj.toString()) : String(selectionObj);
+      return text.length > 0;
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function shouldBlockCopyShortcut(matchedShortcut, selectionObj) {
+    const norm = normalizeShortcut(matchedShortcut);
+    if (norm !== "Ctrl+C") return false;
+    return hasNonEmptySelection(selectionObj);
+  }
+
+  function matchSequentialPrefix(e, opts) {
+    if (!e || e.repeat) return null;
+    const o = opts || {};
+    if (isTextInputElement(o.activeElement)) return null;
+    const guiShortcut = normalizeShortcut(o.guiShortcut || DEFAULT_GUI_START_SHORTCUT) || DEFAULT_GUI_START_SHORTCUT;
+    const cliShortcut = normalizeShortcut(o.cliShortcut || DEFAULT_CLI_START_SHORTCUT) || DEFAULT_CLI_START_SHORTCUT;
+
+    if (matchesShortcut(e, guiShortcut)) {
+      if (shouldBlockCopyShortcut(guiShortcut, o.selection)) return null;
+      return "gui";
+    }
+    if (matchesShortcut(e, cliShortcut)) {
+      if (shouldBlockCopyShortcut(cliShortcut, o.selection)) return null;
+      return "cli";
+    }
+    return null;
+  }
+
+  function resolvePendingKeyAction(pendingMode, e) {
+    if (!pendingMode) return { action: "none" };
+    if (!e || e.repeat) return { action: "ignore" };
+    if (isModifierOnlyEvent(e)) return { action: "ignore" };
+    if (isConfirmEnterEvent(e)) {
+      return { action: "confirm", mode: pendingMode };
+    }
+    if (e.key === "Escape" || e.code === "Escape") {
+      return { action: "cancel", reason: "escape", consumeEvent: true };
+    }
+    return { action: "cancel", reason: "other_key", consumeEvent: false };
+  }
+
   function matchesShortcut(e, configuredShortcut) {
     const target = normalizeShortcut(configuredShortcut || DEFAULT_START_SHORTCUT);
     if (!target) return false;
@@ -326,6 +438,10 @@
 
   return {
     DEFAULT_START_SHORTCUT,
+    DEFAULT_GUI_START_SHORTCUT,
+    DEFAULT_CLI_START_SHORTCUT,
+    CONFIRM_SHORTCUT_KEY,
+    PENDING_TIMEOUT_MS,
     DEFAULT_SHORTCUT_START_MODE,
     RESERVED_SHORTCUTS,
     normalizeKeyToken,
@@ -334,6 +450,14 @@
     parseShortcut,
     normalizeShortcut,
     validateShortcut,
+    validateShortcutPair,
+    formatSequentialShortcut,
+    isModifierOnlyEvent,
+    isConfirmEnterEvent,
+    hasNonEmptySelection,
+    shouldBlockCopyShortcut,
+    matchSequentialPrefix,
+    resolvePendingKeyAction,
     matchesShortcut,
     isTextInputElement,
     resolveEffectiveStartMode,

@@ -10,6 +10,9 @@ import re
 from typing import Any, Dict, List, Tuple
 
 DEFAULT_START_SHORTCUT = "Ctrl+Enter"
+DEFAULT_GUI_START_SHORTCUT = "Ctrl+G"
+DEFAULT_CLI_START_SHORTCUT = "Ctrl+C"
+CONFIRM_SHORTCUT_KEY = "Enter"
 DEFAULT_SHORTCUT_START_MODE = "last"
 VALID_SHORTCUT_START_MODES = ("last", "gui", "cli")
 VALID_LAST_START_MODES = ("", "gui", "cli")
@@ -209,6 +212,70 @@ def sanitize_start_shortcut(raw: str) -> str:
     """저장/로드 시 잘못된 단축키가 들어있으면 기본값(Ctrl+Enter)으로 복구한다."""
     res = validate_shortcut(raw)
     return str(res["normalized"]) if res["ok"] else DEFAULT_START_SHORTCUT
+
+
+def sanitize_gui_start_shortcut(raw: str) -> str:
+    """저장/로드 시 잘못된 GUI 시작 단축키가 들어있으면 기본값(Ctrl+G)으로 복구한다."""
+    res = validate_shortcut(raw)
+    return str(res["normalized"]) if res["ok"] else DEFAULT_GUI_START_SHORTCUT
+
+
+def sanitize_cli_start_shortcut(raw: str) -> str:
+    """저장/로드 시 잘못된 CLI 시작 단축키가 들어있으면 기본값(Ctrl+C)으로 복구한다."""
+    res = validate_shortcut(raw)
+    return str(res["normalized"]) if res["ok"] else DEFAULT_CLI_START_SHORTCUT
+
+
+def validate_shortcut_pair(gui_raw: str, cli_raw: str) -> Dict[str, Any]:
+    """GUI·CLI 순차 실행 단축키(첫 키 조합) 두 개를 각각 검증하고 상호 충돌을 검사한다."""
+    gui_check = validate_shortcut(gui_raw)
+    if not gui_check["ok"]:
+        return {
+            "ok": False,
+            "target": "gui",
+            "code": gui_check.get("code", "INVALID_KEY"),
+            "gui": "",
+            "cli": "",
+            "message": f"GUI 실행 단축키 오류: {gui_check.get('message', '유효하지 않은 단축키입니다.')}",
+        }
+    cli_check = validate_shortcut(cli_raw)
+    if not cli_check["ok"]:
+        return {
+            "ok": False,
+            "target": "cli",
+            "code": cli_check.get("code", "INVALID_KEY"),
+            "gui": gui_check["normalized"],
+            "cli": "",
+            "message": f"CLI 실행 단축키 오류: {cli_check.get('message', '유효하지 않은 단축키입니다.')}",
+        }
+    gui_norm = str(gui_check["normalized"])
+    cli_norm = str(cli_check["normalized"])
+    if gui_norm == cli_norm:
+        return {
+            "ok": False,
+            "target": "pair",
+            "code": "DUPLICATE_SHORTCUT",
+            "gui": gui_norm,
+            "cli": cli_norm,
+            "message": f"GUI 실행 단축키와 CLI 실행 단축키에 같은 조합('{gui_norm}')을 설정할 수 없습니다. 서로 다른 첫 키 조합을 지정하세요.",
+        }
+    return {
+        "ok": True,
+        "target": "",
+        "code": "OK",
+        "gui": gui_norm,
+        "cli": cli_norm,
+        "message": "",
+    }
+
+
+def sanitize_shortcut_pair(gui_raw: str, cli_raw: str) -> Tuple[str, str]:
+    """GUI·CLI 단축키 쌍을 안전하게 정규화한다. 유효하지 않거나 서로 겹치면 기본값으로 복구한다."""
+    gui_norm = sanitize_gui_start_shortcut(gui_raw)
+    cli_norm = sanitize_cli_start_shortcut(cli_raw)
+    if gui_norm == cli_norm:
+        return DEFAULT_GUI_START_SHORTCUT, DEFAULT_CLI_START_SHORTCUT
+    return gui_norm, cli_norm
 
 
 def sanitize_shortcut_start_mode(raw: str) -> str:

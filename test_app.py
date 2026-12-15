@@ -2090,6 +2090,211 @@ console.log("JS_SHORTCUT_TESTS_OK");
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_v280_sequential_shortcuts_config_migration_and_conflicts(self) -> None:
+        """v2.8.0: GUI/CLI 순차 단축키 기본값, 기존 Ctrl+Enter 설정 마이그레이션, 동일 조합 충돌 차단을 검증한다."""
+        import json
+
+        from core.shortcuts import (
+            DEFAULT_CLI_START_SHORTCUT,
+            DEFAULT_GUI_START_SHORTCUT,
+            sanitize_shortcut_pair,
+            validate_shortcut_pair,
+        )
+
+        self.assertEqual(DEFAULT_GUI_START_SHORTCUT, "Ctrl+G")
+        self.assertEqual(DEFAULT_CLI_START_SHORTCUT, "Ctrl+C")
+
+        # 1. 쌍 유효성 및 중복 조합 충돌 차단
+        dup = validate_shortcut_pair("ctrl+g", "Ctrl+G")
+        self.assertFalse(dup["ok"])
+        self.assertEqual(dup["code"], "DUPLICATE_SHORTCUT")
+        self.assertIn("같은 조합", dup["message"])
+
+        bad_reserved = validate_shortcut_pair("F5", "Ctrl+C")
+        self.assertFalse(bad_reserved["ok"])
+        self.assertEqual(bad_reserved["code"], "CONFLICT")
+
+        ok_pair = validate_shortcut_pair("alt+g", "ctrl+shift+c")
+        self.assertTrue(ok_pair["ok"])
+        self.assertEqual(ok_pair["gui"], "Alt+G")
+        self.assertEqual(ok_pair["cli"], "Ctrl+Shift+C")
+
+        # 2. sanitize_shortcut_pair 중복/오류 복구
+        self.assertEqual(sanitize_shortcut_pair("Ctrl+G", "Ctrl+G"), ("Ctrl+G", "Ctrl+C"))
+        self.assertEqual(sanitize_shortcut_pair("bad", "Alt+C"), ("Ctrl+G", "Alt+C"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            inbox = vault / "00 요청함"
+            inbox.mkdir(parents=True)
+            work_dir = root / "work"
+            work_dir.mkdir()
+            cfg_path = root / "config.json"
+            hist_path = root / "history.json"
+
+            # 3. 기존 v2.7.0 단일 실행 단축키(Ctrl+Enter) config.json 마이그레이션 및 기존 값 보존
+            legacy_cfg = {
+                "vault": str(vault),
+                "inbox": str(inbox),
+                "workDir": str(work_dir),
+                "queueName": "nb1",
+                "watchIntervalSec": 6.5,
+                "lookbackDays": 21,
+                "startShortcut": "Ctrl+Enter",
+                "shortcutStartMode": "last",
+                "lastStartMode": "cli",
+                "onboardingDone": True,
+            }
+            cfg_path.write_text(json.dumps(legacy_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            migrated = load_config(cfg_path)
+            self.assertEqual(migrated["guiStartShortcut"], "Ctrl+G")
+            self.assertEqual(migrated["cliStartShortcut"], "Ctrl+C")
+            self.assertEqual(migrated["queueName"], "nb1")
+            self.assertEqual(migrated["watchIntervalSec"], 6.5)
+            self.assertEqual(migrated["lookbackDays"], 21)
+            self.assertTrue(migrated["onboardingDone"])
+            self.assertEqual(migrated["startShortcut"], "Ctrl+Enter")
+
+            # 4. DashboardAPI.save_settings 동일 조합 거부 및 커스텀 저장·복원
+            api = DashboardAPI(history_path=hist_path, config_path=cfg_path)
+            self.assertEqual(api.cfg["guiStartShortcut"], "Ctrl+G")
+            self.assertEqual(api.cfg["cliStartShortcut"], "Ctrl+C")
+
+            rej = api.save_settings(
+                {
+                    "queueName": "nb1",
+                    "guiStartShortcut": "Alt+X",
+                    "cliStartShortcut": "alt+x",
+                }
+            )
+            self.assertFalse(rej["ok"])
+            self.assertEqual(rej["errorCode"], "DUPLICATE_SHORTCUT")
+            self.assertEqual(api.cfg["guiStartShortcut"], "Ctrl+G")
+            self.assertEqual(api.cfg["cliStartShortcut"], "Ctrl+C")
+
+            saved = api.save_settings(
+                {
+                    "vault": str(vault),
+                    "inbox": str(inbox),
+                    "workDir": str(work_dir),
+                    "queueName": "nb1",
+                    "guiStartShortcut": "alt+g",
+                    "cliStartShortcut": "alt+c",
+                }
+            )
+            self.assertTrue(saved["ok"], msg=saved)
+            self.assertEqual(saved["config"]["guiStartShortcut"], "Alt+G")
+            self.assertEqual(saved["config"]["cliStartShortcut"], "Alt+C")
+
+            reloaded = load_config(cfg_path)
+            self.assertEqual(reloaded["guiStartShortcut"], "Alt+G")
+            self.assertEqual(reloaded["cliStartShortcut"], "Alt+C")
+            self.assertEqual(reloaded["queueName"], "nb1")
+
+    def test_v280_frontend_sequential_shortcuts_copy_guard_and_pending_state(self) -> None:
+        """v2.8.0: ui/shortcuts.js의 순차 입력, 대기 확정/취소, Ctrl+C 복사 충돌 방지, 쌍 충돌 검사를 검증한다."""
+        js_test = r"""
+const assert = require("assert");
+const S = require("./ui/shortcuts.js");
+
+assert.strictEqual(S.DEFAULT_GUI_START_SHORTCUT, "Ctrl+G");
+assert.strictEqual(S.DEFAULT_CLI_START_SHORTCUT, "Ctrl+C");
+assert.strictEqual(S.CONFIRM_SHORTCUT_KEY, "Enter");
+assert.strictEqual(S.PENDING_TIMEOUT_MS, 3000);
+assert.strictEqual(S.formatSequentialShortcut("Ctrl+G"), "Ctrl+G → Enter");
+assert.strictEqual(S.formatSequentialShortcut("Ctrl+C"), "Ctrl+C → Enter");
+
+const ctrlG = { key: "g", code: "KeyG", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+const ctrlC = { key: "c", code: "KeyC", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+const enterKey = { key: "Enter", code: "Enter", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+const ctrlEnter = { key: "Enter", code: "Enter", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+const escKey = { key: "Escape", code: "Escape", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+const otherKey = { key: "a", code: "KeyA", ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+const modOnly = { key: "Control", code: "ControlLeft", ctrlKey: true, altKey: false, shiftKey: false, metaKey: false };
+
+const listEl = { tagName: "DIV" };
+const inputEl = { tagName: "INPUT", type: "text" };
+const textareaEl = { tagName: "TEXTAREA" };
+const emptySel = { isCollapsed: true, toString: () => "" };
+const activeSel = { isCollapsed: false, toString: () => "복사할 본문 텍스트" };
+
+// 1. 요청 목록/상세 포커스 + 선택 텍스트 없음 → Ctrl+G는 gui, Ctrl+C는 cli
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlG, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: listEl, selection: emptySel }),
+  "gui"
+);
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlC, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: listEl, selection: emptySel }),
+  "cli"
+);
+
+// 2. 복사 충돌 방지: 텍스트 선택 상태에서는 Ctrl+C 가로채지 않음 (Ctrl+G는 정상 동작)
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlC, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: listEl, selection: activeSel }),
+  null
+);
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlG, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: listEl, selection: activeSel }),
+  "gui"
+);
+
+// 3. 입력칸/텍스트영역 포커스 중에는 Ctrl+C, Ctrl+G 모두 가로채지 않음
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlC, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: inputEl, selection: emptySel }),
+  null
+);
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlG, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: inputEl, selection: emptySel }),
+  null
+);
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlC, { guiShortcut: "Ctrl+G", cliShortcut: "Ctrl+C", activeElement: textareaEl, selection: emptySel }),
+  null
+);
+
+// 4. 대기 상태 전이: Enter만 확정, Ctrl+Enter/Esc/다른 키는 취소, 조합키 단독은 무시
+assert.deepStrictEqual(S.resolvePendingKeyAction("gui", enterKey), { action: "confirm", mode: "gui" });
+assert.deepStrictEqual(S.resolvePendingKeyAction("cli", enterKey), { action: "confirm", mode: "cli" });
+assert.deepStrictEqual(S.resolvePendingKeyAction("gui", escKey), { action: "cancel", reason: "escape", consumeEvent: true });
+assert.deepStrictEqual(S.resolvePendingKeyAction("cli", otherKey), { action: "cancel", reason: "other_key", consumeEvent: false });
+assert.deepStrictEqual(S.resolvePendingKeyAction("gui", ctrlEnter), { action: "cancel", reason: "other_key", consumeEvent: false });
+assert.deepStrictEqual(S.resolvePendingKeyAction("gui", modOnly), { action: "ignore" });
+
+// 5. 커스텀 첫 키 설정 및 동일 조합 충돌 검사
+const altG = { key: "g", code: "KeyG", ctrlKey: false, altKey: true, shiftKey: false, metaKey: false };
+assert.strictEqual(
+  S.matchSequentialPrefix(altG, { guiShortcut: "Alt+G", cliShortcut: "Alt+C", activeElement: listEl, selection: emptySel }),
+  "gui"
+);
+assert.strictEqual(
+  S.matchSequentialPrefix(ctrlG, { guiShortcut: "Alt+G", cliShortcut: "Alt+C", activeElement: listEl, selection: emptySel }),
+  null
+);
+
+const dupPair = S.validateShortcutPair("Alt+G", "alt+g");
+assert.strictEqual(dupPair.ok, false);
+assert.strictEqual(dupPair.code, "DUPLICATE_SHORTCUT");
+
+const okPair = S.validateShortcutPair("Alt+G", "Alt+C");
+assert.strictEqual(okPair.ok, true);
+assert.strictEqual(okPair.gui, "Alt+G");
+assert.strictEqual(okPair.cli, "Alt+C");
+
+console.log("JS_V280_SEQUENTIAL_SHORTCUT_TESTS_OK");
+"""
+        proc = subprocess.run(
+            ["node", "-e", js_test],
+            cwd=str(APP_DIR),
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stdout={proc.stdout}\nstderr={proc.stderr}")
+        self.assertIn("JS_V280_SEQUENTIAL_SHORTCUT_TESTS_OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

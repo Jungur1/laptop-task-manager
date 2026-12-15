@@ -38,7 +38,7 @@
     lastLogSig: "",
     lastHistorySig: "",
     lastError: "",
-    appVersion: "2.6.0",
+    appVersion: "2.8.0",
     updateStatus: null,
     updateBannerDismissed: false,
     updateInstallState: null,
@@ -47,8 +47,12 @@
     envCheck: null,
     onboardingStep: 0,
     onboardingAutoOpened: false,
-    isCapturingShortcut: false,
-    draftStartShortcut: Shortcuts ? Shortcuts.DEFAULT_START_SHORTCUT : "Ctrl+Enter",
+    capturingShortcutTarget: null, // null | "gui" | "cli"
+    draftGuiStartShortcut: Shortcuts ? Shortcuts.DEFAULT_GUI_START_SHORTCUT : "Ctrl+G",
+    draftCliStartShortcut: Shortcuts ? Shortcuts.DEFAULT_CLI_START_SHORTCUT : "Ctrl+C",
+    pendingShortcutMode: null, // null | "gui" | "cli"
+    pendingShortcutTimer: null,
+    pendingShortcutReqPath: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -425,6 +429,9 @@
 
   function selectRequest(path) {
     const prevPath = state.selectedReqPath;
+    if (prevPath !== path && state.pendingShortcutMode) {
+      clearPendingShortcut("selection_change");
+    }
     state.selectedReqPath = path;
     const req = state.reqMap.get(path) || null;
 
@@ -491,25 +498,85 @@
     $("cliFallbackGuiBtn").hidden = !showGuiFallback;
   }
 
-  function getStartShortcut() {
-    const raw = state.config && state.config.startShortcut;
-    return raw || (Shortcuts ? Shortcuts.DEFAULT_START_SHORTCUT : "Ctrl+Enter");
+  function getGuiStartShortcut() {
+    const raw = state.config && state.config.guiStartShortcut;
+    return raw || (Shortcuts ? Shortcuts.DEFAULT_GUI_START_SHORTCUT : "Ctrl+G");
   }
 
-  function getShortcutStartMode() {
-    const raw = state.config && state.config.shortcutStartMode;
-    return raw || (Shortcuts ? Shortcuts.DEFAULT_SHORTCUT_START_MODE : "last");
+  function getCliStartShortcut() {
+    const raw = state.config && state.config.cliStartShortcut;
+    return raw || (Shortcuts ? Shortcuts.DEFAULT_CLI_START_SHORTCUT : "Ctrl+C");
   }
 
-  function getEffectiveStartMode() {
-    return Shortcuts
-      ? Shortcuts.resolveEffectiveStartMode(getShortcutStartMode(), (state.config && state.config.lastStartMode) || "")
-      : "gui";
+  function formatSeqLabel(prefix) {
+    return Shortcuts ? Shortcuts.formatSequentialShortcut(prefix) : `${prefix} → Enter`;
+  }
+
+  function clearPendingShortcut() {
+    if (state.pendingShortcutTimer) {
+      clearTimeout(state.pendingShortcutTimer);
+      state.pendingShortcutTimer = null;
+    }
+    state.pendingShortcutMode = null;
+    state.pendingShortcutReqPath = null;
+    const bar = $("shortcutPendingBar");
+    if (bar) {
+      bar.hidden = true;
+      bar.classList.remove("mode-gui", "mode-cli");
+    }
+    if ($("startTaskBtn")) $("startTaskBtn").classList.remove("shortcut-armed");
+    if ($("startCliBtn")) $("startCliBtn").classList.remove("shortcut-armed");
+  }
+
+  function armPendingShortcut(mode) {
+    const targetMode = mode === "cli" ? "cli" : "gui";
+    const req = getSelectedRequest();
+    const eligibility = Shortcuts
+      ? Shortcuts.getRequestStartState(req, targetMode)
+      : { canStart: Boolean(req), reason: "시작할 요청을 먼저 선택하세요." };
+    if (!eligibility.canStart) {
+      clearPendingShortcut();
+      showToast(eligibility.reason, true);
+      return false;
+    }
+
+    clearPendingShortcut();
+    state.pendingShortcutMode = targetMode;
+    state.pendingShortcutReqPath = req.path;
+
+    const bar = $("shortcutPendingBar");
+    if (bar) {
+      bar.hidden = false;
+      bar.classList.toggle("mode-gui", targetMode === "gui");
+      bar.classList.toggle("mode-cli", targetMode === "cli");
+    }
+    const modeLabel = targetMode === "cli" ? "CLI 실행 대기" : "GUI 실행 대기";
+    if ($("shortcutPendingMode")) {
+      $("shortcutPendingMode").textContent = modeLabel;
+    }
+    if ($("shortcutPendingText")) {
+      const timeoutSec = Math.round(((Shortcuts && Shortcuts.PENDING_TIMEOUT_MS) || 3000) / 1000);
+      $("shortcutPendingText").textContent = `${req.name} · Enter로 확정 · Esc로 취소 (${timeoutSec}초 후 자동 해제)`;
+    }
+    if (targetMode === "gui" && $("startTaskBtn")) {
+      $("startTaskBtn").classList.add("shortcut-armed");
+    }
+    if (targetMode === "cli" && $("startCliBtn")) {
+      $("startCliBtn").classList.add("shortcut-armed");
+    }
+
+    const timeoutMs = (Shortcuts && Shortcuts.PENDING_TIMEOUT_MS) || 3000;
+    state.pendingShortcutTimer = setTimeout(() => {
+      clearPendingShortcut();
+    }, timeoutMs);
+    return true;
   }
 
   function updateStartShortcutUI(req) {
-    const shortcut = getStartShortcut();
-    const effectiveMode = getEffectiveStartMode();
+    const guiShortcut = getGuiStartShortcut();
+    const cliShortcut = getCliStartShortcut();
+    const guiSeq = formatSeqLabel(guiShortcut);
+    const cliSeq = formatSeqLabel(cliShortcut);
     const guiState = Shortcuts ? Shortcuts.getRequestStartState(req, "gui") : { canStart: Boolean(req), reason: "" };
     const cliState = Shortcuts ? Shortcuts.getRequestStartState(req, "cli") : { canStart: Boolean(req), reason: "" };
 
@@ -519,31 +586,30 @@
     const cliKbd = $("startCliKbd");
 
     if (guiKbd) {
-      guiKbd.textContent = shortcut;
-      guiKbd.hidden = effectiveMode !== "gui";
+      guiKbd.textContent = guiSeq;
+      guiKbd.hidden = false;
     }
     if (cliKbd) {
-      cliKbd.textContent = shortcut;
-      cliKbd.hidden = effectiveMode !== "cli";
+      cliKbd.textContent = cliSeq;
+      cliKbd.hidden = false;
     }
     if (guiBtn) {
       guiBtn.disabled = !guiState.canStart;
       guiBtn.title = !guiState.canStart
         ? guiState.reason
-        : effectiveMode === "gui"
-          ? `프롬프트 복사 + 네이티브 앱 열기 (${shortcut})`
-          : "프롬프트 복사 + 네이티브 앱 열기";
+        : `프롬프트 복사 + 네이티브 앱 열기 (${guiSeq})`;
     }
     if (cliBtn) {
       cliBtn.disabled = !cliState.canStart;
       cliBtn.title = !cliState.canStart
         ? cliState.reason
-        : effectiveMode === "cli"
-          ? `수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행 (${shortcut})`
-          : "수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행";
+        : `수신자(to:)에 맞는 CLI를 cmd 창 없이 백그라운드로 실행 (${cliSeq})`;
     }
-    if ($("onbStartShortcutKbd")) {
-      $("onbStartShortcutKbd").textContent = shortcut;
+    if ($("onbGuiShortcutKbd")) {
+      $("onbGuiShortcutKbd").textContent = guiSeq;
+    }
+    if ($("onbCliShortcutKbd")) {
+      $("onbCliShortcutKbd").textContent = cliSeq;
     }
   }
 
@@ -1148,7 +1214,7 @@
 
   function renderUpdateUI() {
     const info = state.updateStatus;
-    const curVer = (info && info.currentVersion) || state.appVersion || "2.7.0";
+    const curVer = (info && info.currentVersion) || state.appVersion || "2.8.0";
     const hasUpdate = Boolean(info && info.ok && info.hasUpdate && info.latestVersion);
     const checking = Boolean(info && info.checking);
 
@@ -1407,6 +1473,7 @@
   }
 
   async function triggerTaskStart(mode) {
+    clearPendingShortcut();
     const targetMode = mode === "cli" ? "cli" : "gui";
     const req = getSelectedRequest();
     const eligibility = Shortcuts
@@ -1797,45 +1864,76 @@
   }
 
   function renderSettingsShortcutSummary() {
-    const modeVal = ($("cfgShortcutStartMode") && $("cfgShortcutStartMode").value) || getShortcutStartMode();
-    const lastMode = (state.config && state.config.lastStartMode) || "";
-    const modeDesc = Shortcuts ? Shortcuts.formatModeSummary(modeVal, lastMode) : modeVal;
+    const guiSeq = formatSeqLabel(state.draftGuiStartShortcut);
+    const cliSeq = formatSeqLabel(state.draftCliStartShortcut);
     if ($("cfgShortcutSummary")) {
-      $("cfgShortcutSummary").textContent = `현재 설정: ${state.draftStartShortcut} · ${modeDesc}`;
+      $("cfgShortcutSummary").textContent = `순차 입력 (확정 키 Enter 고정) · GUI: ${guiSeq} · CLI: ${cliSeq}`;
     }
   }
 
-  function startShortcutCapture() {
-    state.isCapturingShortcut = true;
-    if ($("cfgStartShortcutBadge")) {
-      $("cfgStartShortcutBadge").classList.add("capturing");
-      $("cfgStartShortcutBadge").textContent = "키 조합을 누르세요...";
+  function renderSettingsShortcutBadges() {
+    const cap = state.capturingShortcutTarget;
+    if ($("cfgGuiShortcutBadge")) {
+      $("cfgGuiShortcutBadge").classList.toggle("capturing", cap === "gui");
+      $("cfgGuiShortcutBadge").textContent = cap === "gui" ? "첫 키 조합을 누르세요..." : state.draftGuiStartShortcut;
     }
-    if ($("captureShortcutBtn")) {
-      $("captureShortcutBtn").textContent = "캡처 중 (Esc 취소)";
+    if ($("captureGuiShortcutBtn")) {
+      $("captureGuiShortcutBtn").textContent = cap === "gui" ? "캡처 중 (Esc 취소)" : "키 변경";
     }
-    setShortcutStatus("info", "원하는 키 조합을 실제로 누르세요. Esc를 누르면 변경을 취소합니다.");
+    if ($("cfgCliShortcutBadge")) {
+      $("cfgCliShortcutBadge").classList.toggle("capturing", cap === "cli");
+      $("cfgCliShortcutBadge").textContent = cap === "cli" ? "첫 키 조합을 누르세요..." : state.draftCliStartShortcut;
+    }
+    if ($("captureCliShortcutBtn")) {
+      $("captureCliShortcutBtn").textContent = cap === "cli" ? "캡처 중 (Esc 취소)" : "키 변경";
+    }
+    renderSettingsShortcutSummary();
+  }
+
+  function startShortcutCapture(target) {
+    const kind = target === "cli" ? "cli" : "gui";
+    state.capturingShortcutTarget = kind;
+    renderSettingsShortcutBadges();
+    const label = kind === "cli" ? "CLI 실행" : "GUI 실행";
+    setShortcutStatus(
+      "info",
+      `${label}의 첫 키 조합을 실제로 누르세요(확정 키 Enter는 고정). Esc를 누르면 취소합니다.`
+    );
   }
 
   function stopShortcutCapture(showCancelMsg = false) {
-    state.isCapturingShortcut = false;
-    if ($("cfgStartShortcutBadge")) {
-      $("cfgStartShortcutBadge").classList.remove("capturing");
-      $("cfgStartShortcutBadge").textContent = state.draftStartShortcut;
-    }
-    if ($("captureShortcutBtn")) {
-      $("captureShortcutBtn").textContent = "키 변경";
-    }
-    renderSettingsShortcutSummary();
+    state.capturingShortcutTarget = null;
+    renderSettingsShortcutBadges();
     if (showCancelMsg) {
       setShortcutStatus("info", "단축키 변경을 취소했습니다.");
     }
   }
 
-  function resetShortcutDraft() {
-    state.draftStartShortcut = Shortcuts ? Shortcuts.DEFAULT_START_SHORTCUT : "Ctrl+Enter";
+  function resetShortcutDraft(target) {
+    const kind = target === "cli" ? "cli" : "gui";
+    const defVal =
+      kind === "cli"
+        ? (Shortcuts ? Shortcuts.DEFAULT_CLI_START_SHORTCUT : "Ctrl+C")
+        : (Shortcuts ? Shortcuts.DEFAULT_GUI_START_SHORTCUT : "Ctrl+G");
+    const otherVal = kind === "cli" ? state.draftGuiStartShortcut : state.draftCliStartShortcut;
+    if (defVal === otherVal) {
+      stopShortcutCapture(false);
+      setShortcutStatus(
+        "error",
+        `기본값('${defVal}')이 다른 실행 단축키와 겹칩니다. 다른 항목을 먼저 변경하세요.`
+      );
+      return;
+    }
+    if (kind === "cli") {
+      state.draftCliStartShortcut = defVal;
+    } else {
+      state.draftGuiStartShortcut = defVal;
+    }
     stopShortcutCapture(false);
-    setShortcutStatus("ok", "기본값(Ctrl+Enter)으로 되돌렸습니다. 저장을 누르면 적용됩니다.");
+    setShortcutStatus(
+      "ok",
+      `${kind === "cli" ? "CLI" : "GUI"} 실행 단축키를 기본값(${formatSeqLabel(defVal)})으로 되돌렸습니다. 저장을 누르면 적용됩니다.`
+    );
   }
 
   function closeSettings() {
@@ -1844,6 +1942,7 @@
   }
 
   function openSettings() {
+    clearPendingShortcut();
     const c = state.config;
     $("cfgVault").value = c.vault || "";
     $("cfgInbox").value = c.inbox || "";
@@ -1853,10 +1952,8 @@
     $("cfgClaudePath").value = c.claudeAppPath || "";
     $("cfgWatchInterval").value = c.watchIntervalSec ?? 4.0;
     $("cfgLookbackDays").value = c.lookbackDays ?? 14;
-    state.draftStartShortcut = getStartShortcut();
-    if ($("cfgShortcutStartMode")) {
-      $("cfgShortcutStartMode").value = getShortcutStartMode();
-    }
+    state.draftGuiStartShortcut = getGuiStartShortcut();
+    state.draftCliStartShortcut = getCliStartShortcut();
     if ($("cfgAutoCheckUpdates")) {
       $("cfgAutoCheckUpdates").checked = c.autoCheckUpdates !== false;
     }
@@ -1868,6 +1965,17 @@
 
   async function saveSettings() {
     stopShortcutCapture(false);
+    if (Shortcuts) {
+      const pairVerdict = Shortcuts.validateShortcutPair(
+        state.draftGuiStartShortcut,
+        state.draftCliStartShortcut
+      );
+      if (!pairVerdict.ok) {
+        setShortcutStatus("error", pairVerdict.message || "단축키 설정이 충돌합니다.");
+        showToast(pairVerdict.message || "단축키 설정이 충돌합니다.", true);
+        return;
+      }
+    }
     const payload = {
       vault: $("cfgVault").value,
       inbox: $("cfgInbox").value,
@@ -1877,8 +1985,8 @@
       claudeAppPath: $("cfgClaudePath").value,
       watchIntervalSec: $("cfgWatchInterval").value,
       lookbackDays: $("cfgLookbackDays").value,
-      startShortcut: state.draftStartShortcut,
-      shortcutStartMode: $("cfgShortcutStartMode") ? $("cfgShortcutStartMode").value : getShortcutStartMode(),
+      guiStartShortcut: state.draftGuiStartShortcut,
+      cliStartShortcut: state.draftCliStartShortcut,
       autoCheckUpdates: $("cfgAutoCheckUpdates") ? $("cfgAutoCheckUpdates").checked : true,
     };
     const res = await runSafeAction("설정 저장", (a) => a.save_settings(payload));
@@ -1903,6 +2011,7 @@
     // 탭 전환
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
+        clearPendingShortcut();
         const target = btn.getAttribute("data-tab");
         document.querySelectorAll(".seg-btn").forEach((b) => {
           const active = b === btn;
@@ -2257,20 +2366,29 @@
     $("closeSettingsBtn").addEventListener("click", closeSettings);
     $("cancelSettingsBtn").addEventListener("click", closeSettings);
     $("saveSettingsBtn").addEventListener("click", saveSettings);
-    if ($("captureShortcutBtn")) {
-      $("captureShortcutBtn").addEventListener("click", () => {
-        if (state.isCapturingShortcut) {
+    if ($("captureGuiShortcutBtn")) {
+      $("captureGuiShortcutBtn").addEventListener("click", () => {
+        if (state.capturingShortcutTarget === "gui") {
           stopShortcutCapture(true);
         } else {
-          startShortcutCapture();
+          startShortcutCapture("gui");
         }
       });
     }
-    if ($("resetShortcutBtn")) {
-      $("resetShortcutBtn").addEventListener("click", resetShortcutDraft);
+    if ($("resetGuiShortcutBtn")) {
+      $("resetGuiShortcutBtn").addEventListener("click", () => resetShortcutDraft("gui"));
     }
-    if ($("cfgShortcutStartMode")) {
-      $("cfgShortcutStartMode").addEventListener("change", renderSettingsShortcutSummary);
+    if ($("captureCliShortcutBtn")) {
+      $("captureCliShortcutBtn").addEventListener("click", () => {
+        if (state.capturingShortcutTarget === "cli") {
+          stopShortcutCapture(true);
+        } else {
+          startShortcutCapture("cli");
+        }
+      });
+    }
+    if ($("resetCliShortcutBtn")) {
+      $("resetCliShortcutBtn").addEventListener("click", () => resetShortcutDraft("cli"));
     }
     document.querySelectorAll("[data-pick-folder]").forEach((btn) => {
       btn.addEventListener("click", async () => {
@@ -2311,10 +2429,10 @@
       if (cb) await cb();
     });
 
-    // 단축키: 설정 키 캡처 / F5 새로고침 / Ctrl+K 검색 / 작업 실행(기본 Ctrl+Enter) / ↑↓ 요청 이동 / ESC 모달 닫기
+    // 단축키: 설정 키 캡처 / 순차 실행(GUI: Ctrl+G → Enter, CLI: Ctrl+C → Enter) / F5 / Ctrl+K / ↑↓ / ESC
     window.addEventListener("keydown", (e) => {
       // 1. 설정 화면에서 단축키 캡처 중이면 입력을 캡처로만 소비 (실행/기존 단축키 차단)
-      if (state.isCapturingShortcut) {
+      if (state.capturingShortcutTarget) {
         e.preventDefault();
         e.stopPropagation();
         if (e.key === "Escape") {
@@ -2329,10 +2447,49 @@
           setShortcutStatus("error", verdict.message);
           return;
         }
-        state.draftStartShortcut = verdict.normalized;
+        const target = state.capturingShortcutTarget;
+        const nextGui = target === "gui" ? verdict.normalized : state.draftGuiStartShortcut;
+        const nextCli = target === "cli" ? verdict.normalized : state.draftCliStartShortcut;
+        const pairVerdict = Shortcuts.validateShortcutPair(nextGui, nextCli);
+        if (!pairVerdict.ok) {
+          setShortcutStatus("error", pairVerdict.message);
+          return;
+        }
+        if (target === "cli") {
+          state.draftCliStartShortcut = verdict.normalized;
+        } else {
+          state.draftGuiStartShortcut = verdict.normalized;
+        }
         stopShortcutCapture(false);
-        setShortcutStatus("ok", `새 단축키 '${verdict.normalized}'가 등록되었습니다. 저장을 누르면 적용됩니다.`);
+        setShortcutStatus(
+          "ok",
+          `${target === "cli" ? "CLI" : "GUI"} 실행 단축키가 '${formatSeqLabel(verdict.normalized)}'로 설정되었습니다. 저장을 누르면 적용됩니다.`
+        );
         return;
+      }
+
+      // 2. 순차 실행 대기 상태 처리 (Enter로 확정, Esc 또는 다른 키로 대기만 해제)
+      if (state.pendingShortcutMode && Shortcuts) {
+        const pendingAction = Shortcuts.resolvePendingKeyAction(state.pendingShortcutMode, e);
+        if (pendingAction.action === "ignore") {
+          return;
+        }
+        if (pendingAction.action === "confirm") {
+          e.preventDefault();
+          e.stopPropagation();
+          const modeToRun = pendingAction.mode;
+          clearPendingShortcut();
+          triggerTaskStart(modeToRun);
+          return;
+        }
+        if (pendingAction.action === "cancel") {
+          if (pendingAction.consumeEvent) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          clearPendingShortcut();
+          return;
+        }
       }
 
       if (e.key === "F5") {
@@ -2362,10 +2519,19 @@
         !$("confirmModal").hidden ||
         ($("updateModal") && !$("updateModal").hidden)
       ) return;
-      if (Shortcuts && $("dashboardView").classList.contains("active") && Shortcuts.matchesShortcut(e, getStartShortcut())) {
-        e.preventDefault();
-        triggerTaskStart(getEffectiveStartMode());
-        return;
+      if (Shortcuts && $("dashboardView").classList.contains("active")) {
+        const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+        const matchedMode = Shortcuts.matchSequentialPrefix(e, {
+          guiShortcut: getGuiStartShortcut(),
+          cliShortcut: getCliStartShortcut(),
+          activeElement: document.activeElement,
+          selection,
+        });
+        if (matchedMode) {
+          e.preventDefault();
+          armPendingShortcut(matchedMode);
+          return;
+        }
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const items = filteredRequests();
@@ -2383,6 +2549,7 @@
     // 창 최소화·비활성 시 감시 타이머 일시 중지, 복귀 시 1회 점검 (노트북 배터리 절약)
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
+        clearPendingShortcut();
         if (state.watchTimer) {
           clearTimeout(state.watchTimer);
           state.watchTimer = null;
@@ -2392,8 +2559,13 @@
       }
     });
 
+    window.addEventListener("blur", () => {
+      clearPendingShortcut();
+    });
+
     // 창 닫힐 때 타이머 정리 (완전 종료 보장)
     window.addEventListener("beforeunload", () => {
+      clearPendingShortcut();
       if (state.watchTimer) {
         clearTimeout(state.watchTimer);
         state.watchTimer = null;
